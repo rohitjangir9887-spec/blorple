@@ -28,7 +28,7 @@ internal class ChatPdfExporter(private val cacheDir: File) {
             textSize = 12f
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         }
-        val layout = StaticLayout.Builder.obtain(text, 0, text.length, 507)
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, 507)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(4f, 1f)
             .build()
