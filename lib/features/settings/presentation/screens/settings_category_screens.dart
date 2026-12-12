@@ -102,9 +102,7 @@ class PromptsTemplatesSettingsScreen extends ConsumerWidget {
             child: Material(
               type: MaterialType.transparency,
               child: Theme(
-                data: theme.copyWith(
-                  dividerColor: Colors.transparent,
-                ),
+                data: theme.copyWith(dividerColor: Colors.transparent),
                 child: ExpansionTile(
                   initiallyExpanded: false,
                   title: const Text(
@@ -145,7 +143,7 @@ class PromptsTemplatesSettingsScreen extends ConsumerWidget {
                           return const Padding(
                             padding: EdgeInsets.all(16),
                             child: Text(
-                              'No verified local, Ollama, or configured remote models are available.',
+                              'No verified local or configured remote models are available.',
                             ),
                           );
                         }
@@ -219,8 +217,9 @@ class PromptsTemplatesSettingsScreen extends ConsumerWidget {
   }
 
   void _showEditEnhancerPromptDialog(BuildContext context) {
-    final controller =
-        TextEditingController(text: AppConstants.promptEnhancerSystemPrompt);
+    final controller = TextEditingController(
+      text: AppConstants.promptEnhancerSystemPrompt,
+    );
 
     showGlassDialog(
       context: context,
@@ -242,12 +241,12 @@ class PromptsTemplatesSettingsScreen extends ConsumerWidget {
                 readOnly: true,
                 decoration: InputDecoration(
                   border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8)),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
                   filled: true,
-                  fillColor: Theme.of(context)
-                      .colorScheme
-                      .surfaceContainerHighest
-                      .withValues(alpha: 0.3),
+                  fillColor: Theme.of(
+                    context,
+                  ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
                 ),
                 style: const TextStyle(fontSize: 13),
               ),
@@ -255,25 +254,27 @@ class PromptsTemplatesSettingsScreen extends ConsumerWidget {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .tertiaryContainer
-                      .withValues(alpha: 0.3),
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.tertiaryContainer.withValues(alpha: 0.3),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(
                   children: [
-                    AppIcon(AppIcons.infoOutline,
-                        size: 16,
-                        color: Theme.of(context).colorScheme.tertiary),
+                    AppIcon(
+                      AppIcons.infoOutline,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.tertiary,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'This prompt is optimized for best results. Editing is disabled to ensure consistent enhancement quality.',
                         style: TextStyle(
                           fontSize: 11,
-                          color:
-                              Theme.of(context).colorScheme.onTertiaryContainer,
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.onTertiaryContainer,
                         ),
                       ),
                     ),
@@ -370,8 +371,10 @@ class _ChatsDataSettingsScreenState
   @override
   Widget build(BuildContext context) {
     final storage = ref.watch(storageServiceProvider);
-    final autoSave =
-        storage.getSetting(AppConstants.autoSaveChatsKey, defaultValue: true);
+    final autoSave = storage.getSetting(
+      AppConstants.autoSaveChatsKey,
+      defaultValue: true,
+    );
 
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -664,10 +667,7 @@ class _SystemToolsSettingsScreenState
                 title: const Text('Auto-check for Updates'),
                 value: _autoUpdateEnabled,
                 onChanged: _toggleAutoUpdate,
-                secondary: AppIcon(
-                  AppIcons.update,
-                  color: colors.onSurface,
-                ),
+                secondary: AppIcon(AppIcons.update, color: colors.onSurface),
               ),
               if (BuildConfig.updaterAvailable)
                 ListTile(
@@ -697,9 +697,9 @@ class _SystemToolsSettingsScreenState
                         .openHttpUrl(url, trigger: 'settings_releases_page');
                   } catch (error) {
                     if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(error.toString())),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text(error.toString())));
                   }
                 },
               ),
@@ -726,10 +726,7 @@ class _GlassSettingsGroup extends StatelessWidget {
         type: MaterialType.transparency,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: children,
-          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: children),
         ),
       ),
     );
@@ -762,10 +759,7 @@ class _GlassSettingsTile extends StatelessWidget {
           fontWeight: destructive ? FontWeight.w600 : FontWeight.w500,
         ),
       ),
-      trailing: AppIcon(
-        AppIcons.chevronRight,
-        color: colors.onSurfaceVariant,
-      ),
+      trailing: AppIcon(AppIcons.chevronRight, color: colors.onSurfaceVariant),
       onTap: onTap,
     );
   }

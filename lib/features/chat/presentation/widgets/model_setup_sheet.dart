@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/constants/fork_build_flags.dart';
 import '../../../../core/providers.dart';
 import '../../../../core/utils/url_validator.dart';
 import '../../../../design_system/design_system.dart';
@@ -15,6 +16,8 @@ import '../../../../services/device_spec_service.dart';
 import '../../../../services/gguf_starter_catalog.dart';
 import '../../../../services/model_recommendation_engine.dart';
 import '../../../../services/remote_provider_registry.dart';
+import '../../../../services/nvidia_nim_catalog.dart';
+import '../../../../services/openai_compatible_inference_service.dart';
 import '../../../code/domain/code_models.dart';
 import '../../../code/providers/code_providers.dart';
 import '../../../onboarding/domain/first_model_ranking.dart';
@@ -24,7 +27,14 @@ import '../providers/connection_status_provider.dart';
 import '../providers/models_provider.dart';
 import '../providers/quick_model_download_provider.dart';
 
-enum _SetupSubPage { root, onDeviceStarter, ollamaHost, openAiServer, cloud }
+enum _SetupSubPage {
+  root,
+  onDeviceStarter,
+  ollamaHost,
+  openAiServer,
+  nvidiaNim,
+  cloud,
+}
 
 /// Opens the floating Liquid Glass 4-option `"Set up a model"` bottom sheet.
 Future<void> showModelSetupSheet(BuildContext context) {
@@ -36,8 +46,18 @@ Future<void> showModelSetupSheet(BuildContext context) {
   );
 }
 
+Future<void> showNvidiaNimSetupSheet(BuildContext context) {
+  return showGlassSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    density: GlassDensity.regular,
+    builder: (_) => const ModelSetupSheet(startWithNim: true),
+  );
+}
+
 class ModelSetupSheet extends ConsumerStatefulWidget {
-  const ModelSetupSheet({super.key});
+  final bool startWithNim;
+  const ModelSetupSheet({super.key, this.startWithNim = false});
 
   @override
   ConsumerState<ModelSetupSheet> createState() => _ModelSetupSheetState();
@@ -56,18 +76,24 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
   bool _savingOllama = false;
 
   // OpenAI-compatible server quick form
-  final TextEditingController _oaNameCtrl =
-      TextEditingController(text: 'LM Studio');
-  final TextEditingController _oaUrlCtrl =
-      TextEditingController(text: 'http://127.0.0.1:1234/v1');
+  final TextEditingController _oaNameCtrl = TextEditingController(
+    text: 'LM Studio',
+  );
+  final TextEditingController _oaUrlCtrl = TextEditingController(
+    text: 'http://127.0.0.1:1234/v1',
+  );
   final TextEditingController _oaModelCtrl = TextEditingController();
   final TextEditingController _oaKeyCtrl = TextEditingController();
   String? _oaError;
   bool _savingOa = false;
+  final _nimKey = TextEditingController();
+  String? _nimError;
+  bool _savingNim = false;
 
   @override
   void initState() {
     super.initState();
+    if (widget.startWithNim) _page = _SetupSubPage.nvidiaNim;
     final storage = ref.read(storageServiceProvider);
     final rawUrl = storage.getSetting(
       AppConstants.ollamaBaseUrlKey,
@@ -83,6 +109,7 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
   @override
   void dispose() {
     _ollamaUrlCtrl.dispose();
+    _nimKey.dispose();
     _oaNameCtrl.dispose();
     _oaUrlCtrl.dispose();
     _oaModelCtrl.dispose();
@@ -153,6 +180,55 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
     );
   }
 
+  Future<void> _saveNvidiaNim() async {
+    final key = _nimKey.text.trim();
+    if (key.isEmpty || RegExp(r'\s').hasMatch(key)) {
+      setState(() => _nimError = 'Enter your NVIDIA API key.');
+      return;
+    }
+    setState(() {
+      _savingNim = true;
+      _nimError = null;
+    });
+    const id = NvidiaNimCatalog.providerId;
+    final registry = ref.read(remoteProviderRegistryProvider);
+    final config = RemoteProviderConfig(
+      id: id,
+      name: 'NVIDIA NIM',
+      baseUrl: NvidiaNimCatalog.baseUrl,
+      apiKey: key,
+      modelId: NvidiaNimCatalog.auto,
+      contextLength: 8192,
+      supportsVision: true,
+    );
+    try {
+      final models = await OpenAiCompatibleInferenceService(
+        config,
+      ).listModels().timeout(const Duration(seconds: 10));
+      if (!models.any((m) => m.id == config.selectionId)) {
+        throw const FormatException('No compatible NIM chat models found.');
+      }
+      await registry.save(config);
+      if (!mounted) return;
+      ref.invalidate(unifiedModelsProvider);
+      ref.read(chatProvider.notifier).setModel(config.selectionId);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('NIM catalog loaded. Send a chat to test your key.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      Navigator.of(context).pop();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _savingNim = false;
+        _nimError =
+            'Could not load the NIM catalog. Check network and cloud settings.';
+      });
+    }
+  }
+
   Future<void> _saveOpenAiServer() async {
     final name = _oaNameCtrl.text.trim();
     final url = _oaUrlCtrl.text.trim();
@@ -167,9 +243,7 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
     }
     final uri = Uri.tryParse(url);
     if (uri == null || !UrlValidator.isHttpUrl(uri) || uri.host.isEmpty) {
-      setState(
-        () => _oaError = 'Enter a valid http:// or https:// base URL.',
-      );
+      setState(() => _oaError = 'Enter a valid http:// or https:// base URL.');
       return;
     }
 
@@ -222,10 +296,12 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
                   duration: const Duration(milliseconds: 220),
                   child: switch (_page) {
                     _SetupSubPage.root => _buildRootOptions(context),
-                    _SetupSubPage.onDeviceStarter =>
-                      _buildStarterOptions(context),
+                    _SetupSubPage.onDeviceStarter => _buildStarterOptions(
+                        context,
+                      ),
                     _SetupSubPage.ollamaHost => _buildOllamaForm(context),
                     _SetupSubPage.openAiServer => _buildOpenAiForm(context),
+                    _SetupSubPage.nvidiaNim => _buildNvidiaForm(context),
                     _SetupSubPage.cloud => _buildCloudProviders(context),
                   },
                 ),
@@ -245,6 +321,7 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
       _SetupSubPage.onDeviceStarter => 'Download On-Device Model',
       _SetupSubPage.ollamaHost => 'Connect Local Ollama',
       _SetupSubPage.openAiServer => 'OpenAI-Compatible Server',
+      _SetupSubPage.nvidiaNim => 'NVIDIA NIM',
       _SetupSubPage.cloud => 'Cloud providers',
     };
 
@@ -308,13 +385,22 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
           badgeTone: GlassIconTone.tertiary,
           onTap: _openStarterList,
         ),
-        LiquidGlassSheetTile(
-          leading: const LiquidGlassIconBadge(icon: LucideIcons.server),
-          title: 'Connect Local Ollama',
-          onTap: () {
-            setState(() => _page = _SetupSubPage.ollamaHost);
-          },
-        ),
+        if (!ollamaIntegrationEnabled)
+          LiquidGlassSheetTile(
+            leading: const LiquidGlassIconBadge(icon: LucideIcons.server),
+            title: 'NVIDIA NIM',
+            badge: strictOffline ? 'Offline' : 'Cloud',
+            badgeTone: GlassIconTone.neutral,
+            onTap: () => setState(() => _page = _SetupSubPage.nvidiaNim),
+          ),
+        if (ollamaIntegrationEnabled)
+          LiquidGlassSheetTile(
+            leading: const LiquidGlassIconBadge(icon: LucideIcons.server),
+            title: 'Connect Local Ollama',
+            onTap: () {
+              setState(() => _page = _SetupSubPage.ollamaHost);
+            },
+          ),
         LiquidGlassSheetTile(
           leading: const LiquidGlassIconBadge(icon: LucideIcons.globe),
           title: 'OpenAI-Compatible Server',
@@ -520,16 +606,11 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: borderRadius,
-        borderSide: BorderSide(
-          color: colors.error.withValues(alpha: 0.75),
-        ),
+        borderSide: BorderSide(color: colors.error.withValues(alpha: 0.75)),
       ),
       focusedErrorBorder: OutlineInputBorder(
         borderRadius: borderRadius,
-        borderSide: BorderSide(
-          color: colors.error,
-          width: 1.4,
-        ),
+        borderSide: BorderSide(color: colors.error, width: 1.4),
       ),
     );
   }
@@ -591,6 +672,48 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
               ),
             ),
           ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNvidiaForm(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      key: const ValueKey('setup_nvidia_nim'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Chat and attached images are sent to NVIDIA when you use this provider. '
+          'The available chat models will load automatically.',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 12),
+        _CompactSheetField(
+          controller: _nimKey,
+          label: 'NVIDIA API key',
+          hint: 'nvapi-…',
+          obscure: true,
+          monospace: true,
+          decorationBuilder: (ctx, label, hint) => _glassFieldDecoration(
+            ctx,
+            label: label,
+            hint: hint,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
+          ),
+        ),
+        if (_nimError != null) ...[
+          const SizedBox(height: 8),
+          Text(_nimError!, style: TextStyle(color: theme.colorScheme.error)),
+        ],
+        const SizedBox(height: 14),
+        LiquidGlassPrimaryButton(
+          label: _savingNim ? 'Loading models…' : 'Save & load models',
+          onPressed: _savingNim ? null : _saveNvidiaNim,
         ),
       ],
     );

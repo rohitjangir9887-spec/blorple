@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import '../core/constants/fork_build_flags.dart';
 import 'chatgpt_auth_service.dart';
 import 'chatgpt_responses_inference_service.dart';
 import 'error_log_service.dart';
@@ -63,8 +66,9 @@ class InferenceServiceFactory {
   ChatGptResponsesInferenceService? chatGptPlan() {
     final auth = chatGptAuthService;
     if (auth == null) return null;
-    return _chatGptService ??=
-        ChatGptResponsesInferenceService(authService: auth);
+    return _chatGptService ??= ChatGptResponsesInferenceService(
+      authService: auth,
+    );
   }
 
   /// True for model ids served by a cloud backend (a remote server, the
@@ -102,9 +106,13 @@ class InferenceServiceFactory {
           'Remote provider "${remote.providerId}" is not configured.',
         );
       }
-      return _remoteServices.putIfAbsent(
-        config.id,
-        () => OpenAiCompatibleInferenceService(config),
+      final cached = _remoteServices[config.id];
+      if (cached != null &&
+          jsonEncode(cached.config.toJson()) == jsonEncode(config.toJson())) {
+        return cached;
+      }
+      return _remoteServices[config.id] = OpenAiCompatibleInferenceService(
+        config,
       );
     }
     final localService = local();
@@ -123,11 +131,13 @@ class InferenceServiceFactory {
     );
     if (localMatch) return localService;
 
-    final ollamaService = ollama();
-    if (await ollamaService.isAvailable()) return ollamaService;
+    if (ollamaIntegrationEnabled) {
+      final ollamaService = ollama();
+      if (await ollamaService.isAvailable()) return ollamaService;
+    }
 
     throw const InferenceError(
-      'No inference backend is available. Download a local model or start Ollama.',
+      'No inference backend is available. Download a local model or connect a provider.',
     );
   }
 }

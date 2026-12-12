@@ -1,3 +1,4 @@
+import 'constants/fork_build_flags.dart';
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/error_log_service.dart';
@@ -59,9 +60,7 @@ final audioTranscriptionServiceProvider = Provider<AudioTranscriptionService>((
 });
 
 final modelDownloadServiceProvider = Provider<ModelDownloadService>((ref) {
-  return ModelDownloadService(
-    tasks: ref.watch(backgroundTaskServiceProvider),
-  );
+  return ModelDownloadService(tasks: ref.watch(backgroundTaskServiceProvider));
 });
 
 final modelStoreServiceProvider = Provider<ModelStoreService>((ref) {
@@ -181,9 +180,7 @@ final toolCallingServiceProvider = Provider<ToolCallingService>((ref) {
     searchRouter: ref.watch(searchRouterProvider),
     telemetry: ref.watch(deviceTelemetryServiceProvider),
     connectors: ref.watch(localAppConnectorServiceProvider),
-    deviceActions: PlatformDeviceToolActionService(
-      storage: storage,
-    ),
+    deviceActions: PlatformDeviceToolActionService(storage: storage),
     ragSearchHandler: (query) async {
       final retrieved = await rag.retrieveContext(query, topK: 4);
       if (retrieved.isEmpty) {
@@ -268,9 +265,11 @@ final openAiServerServiceProvider = Provider<OpenAiServerService>((ref) {
       try {
         models.addAll(await factory.local().listModels());
       } catch (_) {}
-      try {
-        models.addAll(await factory.ollama().listModels());
-      } catch (_) {}
+      if (ollamaIntegrationEnabled) {
+        try {
+          models.addAll(await factory.ollama().listModels());
+        } catch (_) {}
+      }
       for (final config in await remoteRegistry.load()) {
         try {
           models.addAll(

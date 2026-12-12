@@ -1,3 +1,4 @@
+import '../../../core/constants/fork_build_flags.dart';
 import '../../../design_system/design_system.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -91,12 +92,9 @@ class ModelDetailScreen extends ConsumerWidget {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: Text(
-                                  'GGUF files cannot run on the on-device '
-                                  'runtime in this build; it loads Cactus '
-                                  'bundles from the Model Store. Use a GGUF '
-                                  'through Ollama or any OpenAI-compatible '
-                                  'server: copy the command below and run it '
-                                  'on the computer that hosts your models.',
+                                  'If a GGUF is not supported on this device, '
+                                  'serve it with a compatible model server or '
+                                  'choose a supported model from the Model Store.',
                                   style: theme.textTheme.bodyMedium?.copyWith(
                                     color:
                                         theme.colorScheme.onTertiaryContainer,
@@ -135,13 +133,7 @@ class ModelDetailScreen extends ConsumerWidget {
                     sliver: SliverList(
                       delegate: SliverChildBuilderDelegate((context, index) {
                         final file = files[index];
-                        return _buildFileCard(
-                          context,
-                          ref,
-                          file,
-                          model,
-                          theme,
-                        );
+                        return _buildFileCard(context, ref, file, model, theme);
                       }, childCount: files.length),
                     ),
                   );
@@ -248,24 +240,25 @@ class ModelDetailScreen extends ConsumerWidget {
                 style: const TextStyle(fontSize: 12),
               ),
               const SizedBox(height: 8),
-              FilledButton.tonalIcon(
-                onPressed: command == null
-                    ? null
-                    : () async {
-                        await Clipboard.setData(ClipboardData(text: command));
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Command copied. Run it on the computer that '
-                              'hosts Ollama.',
+              if (ollamaIntegrationEnabled)
+                FilledButton.tonalIcon(
+                  onPressed: command == null
+                      ? null
+                      : () async {
+                          await Clipboard.setData(ClipboardData(text: command));
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Command copied. Run it on the computer that '
+                                'hosts Ollama.',
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                icon: const AppIcon(AppIcons.terminalRounded, size: 18),
-                label: const Text('Copy Ollama command'),
-              ),
+                          );
+                        },
+                  icon: const AppIcon(AppIcons.terminalRounded, size: 18),
+                  label: const Text('Copy Ollama command'),
+                ),
             ],
           ),
         ),
@@ -312,7 +305,8 @@ class ModelDetailScreen extends ConsumerWidget {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
                         content: Text(
-                            'File stored. It cannot run on-device in this build; use it through Ollama.'),
+                          'File stored. Use a compatible server if it cannot run on this device.',
+                        ),
                       ),
                     );
                   }

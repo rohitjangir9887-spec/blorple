@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/constants/fork_build_flags.dart';
 import '../../../../core/design_system/pocket_controls.dart';
 import '../../../../core/design_system/pocket_design_tokens.dart';
 import '../../../../core/providers.dart';
@@ -19,6 +20,8 @@ import '../../../../services/openai_compatible_inference_service.dart';
 import '../../../../services/openai_server_service.dart';
 import '../../../../services/remote_provider_registry.dart';
 import '../../../chat/presentation/providers/models_provider.dart';
+import '../../../chat/presentation/widgets/model_setup_sheet.dart';
+import '../../../../services/nvidia_nim_catalog.dart';
 import '../../../code/domain/code_models.dart';
 import '../../../model_browser/presentation/widgets/company_logo_badge.dart';
 import '../../../code/presentation/widgets/device_setup_sheet.dart';
@@ -45,8 +48,9 @@ class _ProvidersSettingsScreenState
   final Set<CodeEngineKind> _probingAgents = <CodeEngineKind>{};
 
   final TextEditingController _ollamaUrlController = TextEditingController();
-  final TextEditingController _serverPortController =
-      TextEditingController(text: '8080');
+  final TextEditingController _serverPortController = TextEditingController(
+    text: '8080',
+  );
   final TextEditingController _serverOriginsController =
       TextEditingController();
   List<RemoteProviderConfig> _remoteProviders = const [];
@@ -104,10 +108,8 @@ class _ProvidersSettingsScreenState
     ref.invalidate(ollamaConnectionProvider);
     ref.invalidate(modelsProvider);
     ref.invalidate(chatGptAccountProvider);
-    await Future.wait([
-      _refreshBridgeDevices(),
-      _loadRemoteProviders(),
-    ]);
+    ref.invalidate(unifiedModelsProvider);
+    await Future.wait([_refreshBridgeDevices(), _loadRemoteProviders()]);
     if (mounted) setState(() => _isRefreshing = false);
   }
 
@@ -320,8 +322,9 @@ class _ProvidersSettingsScreenState
                 TextButton(
                   onPressed: () => Navigator.pop(dialogContext),
                   style: TextButton.styleFrom(
-                    foregroundColor:
-                        Theme.of(dialogContext).colorScheme.onSurface,
+                    foregroundColor: Theme.of(
+                      dialogContext,
+                    ).colorScheme.onSurface,
                   ),
                   child: const Text('Cancel'),
                 ),
@@ -363,8 +366,9 @@ class _ProvidersSettingsScreenState
                               TextButton(
                                 onPressed: () => Navigator.pop(ctx, false),
                                 style: TextButton.styleFrom(
-                                  foregroundColor:
-                                      Theme.of(ctx).colorScheme.onSurface,
+                                  foregroundColor: Theme.of(
+                                    ctx,
+                                  ).colorScheme.onSurface,
                                 ),
                                 child: const Text('Cancel'),
                               ),
@@ -379,10 +383,10 @@ class _ProvidersSettingsScreenState
                         if (trusted != true) return;
                       }
                       final id = existing?.id ??
-                          name.text
-                              .trim()
-                              .toLowerCase()
-                              .replaceAll(RegExp(r'[^a-z0-9]+'), '-');
+                          name.text.trim().toLowerCase().replaceAll(
+                                RegExp(r'[^a-z0-9]+'),
+                                '-',
+                              );
                       final config = RemoteProviderConfig(
                         id: id,
                         name: name.text.trim(),
@@ -416,8 +420,9 @@ class _ProvidersSettingsScreenState
                       ScaffoldMessenger.of(dialogContext).showSnackBar(
                         SnackBar(
                           content: Text('Provider validation failed: $error'),
-                          backgroundColor:
-                              Theme.of(dialogContext).colorScheme.error,
+                          backgroundColor: Theme.of(
+                            dialogContext,
+                          ).colorScheme.error,
                         ),
                       );
                     }
@@ -457,9 +462,9 @@ class _ProvidersSettingsScreenState
     try {
       allowedOrigins = parseAllowedOrigins(_serverOriginsController.text);
     } on FormatException catch (error) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
       return;
     }
     if (!_serverLocalhostOnly) {
@@ -671,11 +676,11 @@ class _ProvidersSettingsScreenState
     final localApiServer = ref.watch(openAiServerServiceProvider);
 
     final connectedCount = (chatGptSignedIn ? 1 : 0) +
-        (ollamaConnected ? 1 : 0) +
+        (ollamaIntegrationEnabled && ollamaConnected ? 1 : 0) +
         _remoteProviders.length +
         connectedAgents.length;
     final disconnectedCount = (chatGptSignedIn ? 0 : 1) +
-        (ollamaConnected ? 0 : 1) +
+        (ollamaIntegrationEnabled && !ollamaConnected ? 1 : 0) +
         disconnectedAgents.length;
 
     final toggleStyle = _monochromeToggleStyle(colors);
@@ -710,11 +715,7 @@ class _ProvidersSettingsScreenState
                       color: colors.onSurface,
                     ),
                   )
-                : AppIcon(
-                    AppIcons.refresh,
-                    size: 19,
-                    color: colors.onSurface,
-                  ),
+                : AppIcon(AppIcons.refresh, size: 19, color: colors.onSurface),
           ),
         ],
       ),
@@ -786,8 +787,9 @@ class _ProvidersSettingsScreenState
                   onRefreshModels: () async {
                     final error = await _probeAgent(kind);
                     if (error == null || !mounted) return;
-                    ScaffoldMessenger.of(this.context)
-                        .showSnackBar(SnackBar(content: Text(error)));
+                    ScaffoldMessenger.of(
+                      this.context,
+                    ).showSnackBar(SnackBar(content: Text(error)));
                   },
                   onEditFolder: (cur) => _editAgentFolder(kind, cur),
                   onPickModel: (models, currentId) =>
@@ -807,7 +809,7 @@ class _ProvidersSettingsScreenState
             ],
 
             // 3. Connected Ollama (URL + detected models)
-            if (ollamaConnected) ...[
+            if (ollamaIntegrationEnabled && ollamaConnected) ...[
               _buildOllamaCard(
                 context: context,
                 ollamaAsync: ollamaAsync,
@@ -858,9 +860,17 @@ class _ProvidersSettingsScreenState
                           ),
                           onTap: strictOffline
                               ? null
-                              : () => _showRemoteProviderDialog(
-                                    existing: provider,
-                                  ),
+                              : () async {
+                                  if (provider.id ==
+                                      NvidiaNimCatalog.providerId) {
+                                    await showNvidiaNimSetupSheet(context);
+                                    if (mounted) await _loadRemoteProviders();
+                                  } else {
+                                    await _showRemoteProviderDialog(
+                                      existing: provider,
+                                    );
+                                  }
+                                },
                           trailing: IconButton(
                             tooltip: 'Delete provider',
                             icon: AppIcon(
@@ -889,7 +899,7 @@ class _ProvidersSettingsScreenState
               const SizedBox(height: 14),
             ],
 
-            if (!ollamaConnected) ...[
+            if (ollamaIntegrationEnabled && !ollamaConnected) ...[
               _buildOllamaCard(
                 context: context,
                 ollamaAsync: ollamaAsync,
@@ -898,6 +908,26 @@ class _ProvidersSettingsScreenState
               const SizedBox(height: 18),
             ],
 
+            if (!ollamaIntegrationEnabled &&
+                !_remoteProviders.any(
+                  (p) => p.id == NvidiaNimCatalog.providerId,
+                )) ...[
+              _SectionHeading(
+                title: 'NVIDIA NIM',
+                trailing: _GlassPillButton(
+                  label: 'Connect',
+                  icon: LucideIcons.plus,
+                  compact: true,
+                  onTap: strictOffline
+                      ? null
+                      : () async {
+                          await showNvidiaNimSetupSheet(context);
+                          if (mounted) await _loadRemoteProviders();
+                        },
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
             if (disconnectedAgents.isNotEmpty) ...[
               _SectionHeading(
                 title: 'Coding Agents',
@@ -1054,10 +1084,8 @@ class _ProvidersSettingsScreenState
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
-                    error: (_, __) => const _StatusPill(
-                      label: 'Error',
-                      active: false,
-                    ),
+                    error: (_, __) =>
+                        const _StatusPill(label: 'Error', active: false),
                   ),
                 ],
               ),
@@ -1388,9 +1416,7 @@ class _ProviderLogoBox extends StatelessWidget {
             ? colors.onSurface.withValues(alpha: 0.09)
             : colors.surfaceBright.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: colors.outlineVariant.withValues(alpha: 0.4),
-        ),
+        border: Border.all(color: colors.outlineVariant.withValues(alpha: 0.4)),
       ),
       alignment: Alignment.center,
       child: child,
@@ -1477,9 +1503,7 @@ class _GlassPillButton extends StatelessWidget {
 
     final inner = Material(
       color: bg,
-      shape: StadiumBorder(
-        side: BorderSide(color: borderColor),
-      ),
+      shape: StadiumBorder(side: BorderSide(color: borderColor)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap == null
@@ -1501,10 +1525,7 @@ class _GlassPillButton extends StatelessWidget {
                 SizedBox(
                   width: 14,
                   height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: fg,
-                  ),
+                  child: CircularProgressIndicator(strokeWidth: 2, color: fg),
                 ),
                 const SizedBox(width: 8),
               ] else if (icon != null) ...[
@@ -1736,9 +1757,7 @@ class _AgentFieldRow extends StatelessWidget {
           : colors.surfaceBright.withValues(alpha: 0.85),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: colors.outlineVariant.withValues(alpha: 0.35),
-        ),
+        side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.35)),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -1878,11 +1897,8 @@ class _BrandLogoAvatar extends StatelessWidget {
       height: padded ? 26 : 38,
       fit: padded ? BoxFit.contain : BoxFit.cover,
       filterQuality: FilterQuality.medium,
-      errorBuilder: (_, __, ___) => Icon(
-        fallbackIcon,
-        size: 18,
-        color: colors.onSurface,
-      ),
+      errorBuilder: (_, __, ___) =>
+          Icon(fallbackIcon, size: 18, color: colors.onSurface),
     );
     return Container(
       width: 38,
@@ -2212,14 +2228,16 @@ class _AgentModelSheet extends StatelessWidget {
                       ? (isDark
                           ? colors.onSurface.withValues(alpha: 0.12)
                           : colors.surfaceBright.withValues(alpha: 0.92))
-                      : colors.surfaceBright
-                          .withValues(alpha: isDark ? 0.06 : 0.34),
+                      : colors.surfaceBright.withValues(
+                          alpha: isDark ? 0.06 : 0.34,
+                        ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(22),
                     side: BorderSide(
                       color: selected
-                          ? colors.onSurface
-                              .withValues(alpha: isDark ? 0.32 : 0.16)
+                          ? colors.onSurface.withValues(
+                              alpha: isDark ? 0.32 : 0.16,
+                            )
                           : colors.outlineVariant.withValues(alpha: 0.28),
                     ),
                   ),

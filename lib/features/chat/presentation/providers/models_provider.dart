@@ -4,6 +4,8 @@ import '../../../code/domain/code_models.dart';
 import '../../../code/providers/code_providers.dart';
 import '../../../code/services/agent_chat_inference_service.dart';
 import '../../../../core/providers.dart';
+import '../../../../core/constants/fork_build_flags.dart';
+import '../../../../services/nvidia_nim_catalog.dart';
 import '../../../../providers/model_manager_provider.dart';
 import '../../../../models/local_model.dart';
 import '../../domain/models/ollama_model.dart';
@@ -132,6 +134,13 @@ final ollamaConnectionProvider = FutureProvider<OllamaConnectionSnapshot>((
 ) async {
   final ollama = ref.watch(ollamaServiceProvider);
   final timeout = ref.watch(modelDiscoveryTimeoutProvider);
+  if (!ollamaIntegrationEnabled) {
+    return OllamaConnectionSnapshot(
+      phase: OllamaConnectionPhase.disconnected,
+      endpoint: ollama.baseUrl,
+      message: 'Ollama is not available in this build.',
+    );
+  }
   final connected = await ollama.checkConnection().timeout(
         timeout,
         onTimeout: () => false,
@@ -174,23 +183,24 @@ final unifiedModelsProvider = FutureProvider<List<UnifiedModel>>((ref) async {
   // 1. Add all downloaded local models
   for (final m in localState.models.values) {
     if (m.status == DownloadStatus.downloaded) {
-      list.add(UnifiedModel(
-        id: m.id,
-        name: m.name,
-        isLocal: true,
-        size: m.fileSizeInBytes,
-        backend: 'local',
-        providerId: 'local',
-        providerLabel: 'On this device',
-        engine: 'local',
-        leavesDevice: false,
-        supportsVision: m.manifest?.supportsVision == true,
-      ));
+      list.add(
+        UnifiedModel(
+          id: m.id,
+          name: m.name,
+          isLocal: true,
+          size: m.fileSizeInBytes,
+          backend: 'local',
+          providerId: 'local',
+          providerLabel: 'On this device',
+          engine: 'local',
+          leavesDevice: false,
+          supportsVision: m.manifest?.supportsVision == true,
+        ),
+      );
     }
   }
 
   final discoveryTimeout = ref.watch(modelDiscoveryTimeoutProvider);
-  final ollama = ref.watch(ollamaServiceProvider);
   final registry = ref.watch(remoteProviderRegistryProvider);
   final strictOffline = NetworkPolicyService().isStrictOfflineMode;
   ref.watch(chatGptAccountProvider);
@@ -204,11 +214,12 @@ final unifiedModelsProvider = FutureProvider<List<UnifiedModel>>((ref) async {
   // Network discovery is best-effort and concurrent so one unreachable
   // endpoint cannot hold the model selector open indefinitely.
   final discoveries = <Future<List<UnifiedModel>>>[
-    _discoverOllamaModels(
-      ollama,
-      discoveryTimeout,
-      strictOffline: strictOffline,
-    ),
+    if (ollamaIntegrationEnabled)
+      _discoverOllamaModels(
+        ref.watch(ollamaServiceProvider),
+        discoveryTimeout,
+        strictOffline: strictOffline,
+      ),
     for (final config in remoteConfigs)
       _discoverRemoteModels(
         config,
@@ -256,8 +267,9 @@ Future<List<UnifiedModel>> _discoverOllamaModels(
           onTimeout: () => false,
         );
     if (!connected) return const [];
-    final List<OllamaModel> ollamaModels =
-        await ollama.listModels().timeout(timeout);
+    final List<OllamaModel> ollamaModels = await ollama.listModels().timeout(
+          timeout,
+        );
     final uri = Uri.tryParse(ollama.baseUrl);
     final isLoopback = uri != null && NetworkPolicyService().isLoopback(uri);
     final leavesDevice = !isLoopback;
@@ -311,12 +323,14 @@ Future<List<UnifiedModel>> _discoverRemoteModels(
     ];
   }
   try {
-    final remoteModels = await OpenAiCompatibleInferenceService(config)
-        .listModels()
-        .timeout(timeout);
+    final isNim = NvidiaNimCatalog.isHosted(uri);
+    if (isNim && config.apiKey.trim().isEmpty) return const [];
+    final remoteModels = await OpenAiCompatibleInferenceService(
+      config,
+    ).listModels().timeout(timeout);
     return [
       for (final model in remoteModels)
-        if (model.id.endsWith(Uri.encodeComponent(config.modelId)))
+        if (isNim || model.id == config.selectionId)
           UnifiedModel(
             id: model.id,
             name: model.name,
@@ -327,7 +341,7 @@ Future<List<UnifiedModel>> _discoverRemoteModels(
             providerLabel: config.name,
             engine: 'remote',
             leavesDevice: leavesDevice,
-            supportsVision: config.supportsVision,
+            supportsVision: model.supportsVision,
           ),
     ];
   } catch (_) {

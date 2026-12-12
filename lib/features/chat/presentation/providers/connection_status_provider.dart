@@ -1,9 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'dart:async';
 import '../../../../core/providers.dart';
+import '../../../../core/constants/fork_build_flags.dart';
 
 /// Provider that checks Ollama connection status
 final connectionStatusProvider = FutureProvider<bool>((ref) async {
+  if (!ollamaIntegrationEnabled) return false;
   final ollama = ref.watch(ollamaServiceProvider);
   return ollama.checkConnection();
 });
@@ -14,6 +16,7 @@ class ConnectionCheckerNotifier extends AsyncNotifier<bool> {
 
   @override
   Future<bool> build() async {
+    if (!ollamaIntegrationEnabled) return false;
     // Initial check
     final ollama = ref.watch(ollamaServiceProvider);
     final isConnected = await ollama.checkConnection();
@@ -43,6 +46,10 @@ class ConnectionCheckerNotifier extends AsyncNotifier<bool> {
 
   /// Manual refresh method
   Future<void> refresh() async {
+    if (!ollamaIntegrationEnabled) {
+      state = const AsyncData(false);
+      return;
+    }
     try {
       state = const AsyncLoading();
       final ollama = ref.read(ollamaServiceProvider);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -5,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'inference_service.dart';
 import 'network_gateway.dart';
 import 'network_policy_service.dart';
+import 'nvidia_nim_catalog.dart';
 import 'remote_provider_registry.dart';
 import 'search/providers/tier3_serp_grounding/native_grounding.dart';
 
@@ -12,15 +14,22 @@ class RemoteProviderError extends InferenceException {
   const RemoteProviderError(super.message, [super.cause]);
 }
 
+class _RemoteHttpError extends RemoteProviderError {
+  final int status;
+  final String? retryAfter;
+  _RemoteHttpError(this.status, this.retryAfter)
+      : super('Remote completion returned HTTP $status.');
+}
+
 class OpenAiCompatibleInferenceService implements InferenceService {
   final RemoteProviderConfig config;
   final NetworkGateway _network;
+  Set<String> _nimModels = const {};
+  bool get _isNim => NvidiaNimCatalog.isHosted(Uri.tryParse(config.baseUrl));
   InferenceMetrics _lastMetrics = const InferenceMetrics();
 
-  OpenAiCompatibleInferenceService(
-    this.config, {
-    NetworkGateway? network,
-  }) : _network = network ?? NetworkGateway() {
+  OpenAiCompatibleInferenceService(this.config, {NetworkGateway? network})
+      : _network = network ?? NetworkGateway() {
     final uri = Uri.tryParse(config.baseUrl);
     if (uri == null ||
         !{'http', 'https'}.contains(uri.scheme) ||
@@ -96,6 +105,33 @@ class OpenAiCompatibleInferenceService implements InferenceService {
     if (data is! List) {
       throw const RemoteProviderError('Remote model list is malformed.');
     }
+    if (_isNim) {
+      final chatModels = data.whereType<Map>().where(NvidiaNimCatalog.isChat);
+      _nimModels = chatModels.map((item) => item['id'] as String).toSet();
+      return [
+        if (_nimModels.isNotEmpty)
+          LLMModel(
+            id: RemoteProviderConfig.encodeSelection(
+              config.id,
+              NvidiaNimCatalog.auto,
+            ),
+            name: '${config.name} · Auto',
+            backend: InferenceBackend.remote,
+            isDownloaded: false,
+            supportsVision: _nimModels.any(
+              NvidiaNimCatalog.visionModels.contains,
+            ),
+          ),
+        for (final id in _nimModels)
+          LLMModel(
+            id: RemoteProviderConfig.encodeSelection(config.id, id),
+            name: '${config.name} · $id',
+            backend: InferenceBackend.remote,
+            isDownloaded: false,
+            supportsVision: NvidiaNimCatalog.visionModels.contains(id),
+          ),
+      ];
+    }
     return data.whereType<Map>().map((item) {
       final id = item['id'];
       if (id is! String || id.isEmpty) {
@@ -124,22 +160,107 @@ class OpenAiCompatibleInferenceService implements InferenceService {
 
   @override
   Stream<ChatToken> chatStream(ChatRequest request) async* {
+    final selected = _modelFromSelection(request.modelId);
+    if (!_isNim) {
+      yield* _streamModel(request, selected);
+      return;
+    }
+    if (config.apiKey.trim().isEmpty) {
+      throw const RemoteProviderError('Add your NVIDIA NIM API key first.');
+    }
+    if (request.messages.any((m) => m.audioPaths?.isNotEmpty ?? false)) {
+      throw const RemoteProviderError(
+        'Audio is not supported by this NIM chat integration.',
+      );
+    }
+    if (request.tools.isNotEmpty || request.requireToolCall) {
+      throw const RemoteProviderError(
+        'Structured tool calls are not supported by this NIM integration.',
+      );
+    }
+    final images = request.messages.any((m) => m.images?.isNotEmpty ?? false);
+    if (images &&
+        selected != NvidiaNimCatalog.auto &&
+        !NvidiaNimCatalog.visionModels.contains(selected)) {
+      throw const RemoteProviderError('Select NIM Auto or a vision model.');
+    }
+
+    if (_nimModels.isEmpty) {
+      try {
+        await listModels().timeout(const Duration(seconds: 4));
+      } on TimeoutException {
+        // Use documented fallback IDs if discovery is temporarily unavailable.
+      } on http.ClientException {
+        // Chat returns its own connection status.
+      }
+    }
+    final candidates = NvidiaNimCatalog.candidates(
+      selected,
+      hasImages: images,
+      discovered: _nimModels,
+    );
+    if (candidates.isEmpty) {
+      throw const RemoteProviderError('No compatible NIM model was found.');
+    }
+    for (var index = 0; index < candidates.length; index++) {
+      var emitted = false;
+      try {
+        await for (final token in _streamModel(request, candidates[index])) {
+          emitted = true;
+          yield token;
+        }
+        if (!emitted) {
+          throw const RemoteProviderError('NVIDIA returned no answer.');
+        }
+        return;
+      } catch (error) {
+        if (emitted || index + 1 == candidates.length) rethrow;
+        final delay = _nimRetryDelay(error);
+        if (delay == null) rethrow;
+        if (delay > Duration.zero) await Future<void>.delayed(delay);
+      }
+    }
+  }
+
+  Duration? _nimRetryDelay(Object error) {
+    if (error is TimeoutException || error is http.ClientException) {
+      return Duration.zero;
+    }
+    if (error is! _RemoteHttpError) return null;
+    final status = error.status;
+    if (status == 404 ||
+        status == 408 ||
+        (status >= 500 && status <= 599) ||
+        status == 429) {
+      final header = error.retryAfter;
+      if (header == null && status != 429) return Duration.zero;
+      if (header == null) return const Duration(seconds: 1);
+      final seconds = int.tryParse(header.trim());
+      // Do not ignore long or date-based Retry-After values.
+      if (seconds == null || seconds < 0 || seconds > 5) return null;
+      return Duration(seconds: seconds);
+    }
+    return null;
+  }
+
+  Stream<ChatToken> _streamModel(ChatRequest request, String model) async* {
     final stopwatch = Stopwatch()..start();
     var promptTokens = 0;
     var completionTokens = 0;
     var completionCharacters = 0;
     final body = <String, dynamic>{
-      'model': _modelFromSelection(request.modelId),
+      'model': model,
       'messages': [
         if (request.systemPrompt?.isNotEmpty ?? false)
           {'role': 'system', 'content': request.systemPrompt},
-        ...request.messages.map((message) => _messageJson(message)),
+        ...request.messages.map((message) => _messageJson(message, model)),
       ],
       'temperature': request.temperature,
       'top_p': request.topP,
       'max_tokens': request.maxTokens,
       'stream': config.streaming,
-      if (config.streaming) 'stream_options': {'include_usage': true},
+      if (config.streaming && !_isNim)
+        'stream_options': {'include_usage': true},
     };
     if (request.webGrounding) {
       final plan = const NativeGroundingPlanner().planForChatCompletions(
@@ -162,8 +283,9 @@ class OpenAiCompatibleInferenceService implements InferenceService {
           )
           .timeout(const Duration(minutes: 3));
       if (response.statusCode != 200) {
-        throw RemoteProviderError(
-          'Remote completion returned HTTP ${response.statusCode}.',
+        throw _RemoteHttpError(
+          response.statusCode,
+          response.headers['retry-after'],
         );
       }
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
@@ -182,11 +304,9 @@ class OpenAiCompatibleInferenceService implements InferenceService {
       completionCharacters = content.length;
       yield ChatToken(text: content);
     } else {
-      final requestMessage = http.Request(
-        'POST',
-        _endpoint('chat/completions'),
-      )
+      final requestMessage = http.Request('POST', _endpoint('chat/completions'))
         ..headers.addAll(_headers)
+        ..followRedirects = !_isNim
         ..body = jsonEncode(body);
       final response = await _network
           .send(
@@ -198,8 +318,11 @@ class OpenAiCompatibleInferenceService implements InferenceService {
           )
           .timeout(const Duration(seconds: 30));
       if (response.statusCode != 200) {
-        throw RemoteProviderError(
-          'Remote completion returned HTTP ${response.statusCode}.',
+        // Close unused body so the connection is not left open on failover.
+        await response.stream.listen((_) {}).cancel();
+        throw _RemoteHttpError(
+          response.statusCode,
+          response.headers['retry-after'],
         );
       }
       await for (final line in response.stream
@@ -223,6 +346,12 @@ class OpenAiCompatibleInferenceService implements InferenceService {
           continue;
         }
         final delta = (choices.first as Map)['delta'];
+        if (_isNim && delta is Map) {
+          final reasoning = delta['reasoning_content'];
+          if (reasoning is String && reasoning.isNotEmpty) {
+            yield ChatToken(text: reasoning, isThinking: true);
+          }
+        }
         final content = delta is Map ? delta['content'] as String? : null;
         if (content != null && content.isNotEmpty) {
           completionCharacters += content.length;
@@ -246,11 +375,14 @@ class OpenAiCompatibleInferenceService implements InferenceService {
     );
   }
 
-  Map<String, dynamic> _messageJson(ChatRequestMessage message) {
+  Map<String, dynamic> _messageJson(ChatRequestMessage message, String model) {
     if (message.images == null || message.images!.isEmpty) {
       return {'role': message.role, 'content': message.content};
     }
-    if (!config.supportsVision) {
+    final vision = _isNim
+        ? NvidiaNimCatalog.visionModels.contains(model)
+        : config.supportsVision;
+    if (!vision) {
       throw const RemoteProviderError(
         'This remote provider is not configured for vision input.',
       );
@@ -294,7 +426,8 @@ class OpenAiCompatibleInferenceService implements InferenceService {
     final embedding = first is Map ? first['embedding'] : null;
     if (embedding is! List) {
       throw const RemoteProviderError(
-          'Remote embedding response is malformed.');
+        'Remote embedding response is malformed.',
+      );
     }
     return embedding.map((value) => (value as num).toDouble()).toList();
   }

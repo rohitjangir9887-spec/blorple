@@ -418,18 +418,21 @@ class _BenchmarkScreenState extends ConsumerState<BenchmarkScreen> {
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                       side: BorderSide(
-                          color: colorScheme.error.withValues(alpha: 0.3)),
+                        color: colorScheme.error.withValues(alpha: 0.3),
+                      ),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.all(16.0),
                       child: Row(
                         children: [
-                          AppIcon(AppIcons.errorOutlineRounded,
-                              color: colorScheme.error),
+                          AppIcon(
+                            AppIcons.errorOutlineRounded,
+                            color: colorScheme.error,
+                          ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Text(
-                              'No models downloaded or connected. Go to the Catalog to download a model or start Ollama to perform a benchmark.',
+                              'No models downloaded or connected. Go to the Catalog to download a model or connect a remote provider to perform a benchmark.',
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: colorScheme.onErrorContainer,
                               ),
@@ -447,13 +450,15 @@ class _BenchmarkScreenState extends ConsumerState<BenchmarkScreen> {
                   _selectedModelId = models.first.id;
                 }
 
-                final selectedModel =
-                    models.firstWhere((m) => m.id == _selectedModelId);
+                final selectedModel = models.firstWhere(
+                  (m) => m.id == _selectedModelId,
+                );
 
                 return Card(
                   elevation: 0,
-                  color: colorScheme.surfaceContainerHighest
-                      .withValues(alpha: 0.3),
+                  color: colorScheme.surfaceContainerHighest.withValues(
+                    alpha: 0.3,
+                  ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
                     side: BorderSide(color: colorScheme.outlineVariant),
@@ -471,8 +476,11 @@ class _BenchmarkScreenState extends ConsumerState<BenchmarkScreen> {
                               height: 40,
                               color: colorScheme.primary.withValues(alpha: 0.1),
                               child: Center(
-                                child: AppIcon(AppIcons.modelTraining,
-                                    color: colorScheme.primary, size: 20),
+                                child: AppIcon(
+                                  AppIcons.modelTraining,
+                                  color: colorScheme.primary,
+                                  size: 20,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 16),
@@ -497,19 +505,22 @@ class _BenchmarkScreenState extends ConsumerState<BenchmarkScreen> {
                                       : (val) {
                                           if (val != null) {
                                             setState(
-                                                () => _selectedModelId = val);
+                                              () => _selectedModelId = val,
+                                            );
                                           }
                                         },
-                                  items:
-                                      models.map<DropdownMenuItem<String>>((m) {
+                                  items: models.map<DropdownMenuItem<String>>((
+                                    m,
+                                  ) {
                                     return DropdownMenuItem<String>(
                                       value: m.id,
                                       child: Row(
                                         children: [
                                           Text(
                                             m.isLocal ? '📁 ' : '☁️ ',
-                                            style:
-                                                const TextStyle(fontSize: 14),
+                                            style: const TextStyle(
+                                              fontSize: 14,
+                                            ),
                                           ),
                                           const SizedBox(width: 4),
                                           Text(m.name),
@@ -641,8 +652,10 @@ class _BenchmarkScreenState extends ConsumerState<BenchmarkScreen> {
                     if (_selectedModelId == null) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                            content: Text(
-                                'Please select or download a model first.')),
+                          content: Text(
+                            'Please select or download a model first.',
+                          ),
+                        ),
                       );
                       return;
                     }

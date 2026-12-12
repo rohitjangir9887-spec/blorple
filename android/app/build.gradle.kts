@@ -43,6 +43,10 @@ if (requireReleaseSigning && !hasReleaseSigning) {
     )
 }
 
+// A separately installable engineering APK for the fork. The upstream
+// package name and signing rules are unchanged for non-preview builds.
+val nimPreview = (project.findProperty("blorple.nimPreview") as String?) == "true"
+
 android {
     namespace = "com.pocketllm.pocketllm_lite"
     compileSdk = flutter.compileSdkVersion
@@ -60,6 +64,7 @@ android {
 
     defaultConfig {
         applicationId = "app.blorple.android"
+        if (nimPreview) applicationIdSuffix = ".nimpreview"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         // Keep versionCode above the 4xxx builds some local APKs were made
@@ -74,7 +79,7 @@ android {
         buildConfigField(
             "boolean",
             "SELF_UPDATE",
-            (project.findProperty("store") != "play").toString(),
+            (!nimPreview && project.findProperty("store") != "play").toString(),
         )
     }
 

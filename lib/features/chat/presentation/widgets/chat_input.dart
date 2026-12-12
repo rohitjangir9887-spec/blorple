@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:waveform_flutter/waveform_flutter.dart';
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/constants/fork_build_flags.dart';
 import '../../../../core/providers.dart';
 import '../../../../core/widgets/attachment_tiles.dart';
 import '../../../../core/widgets/liquid_glass_chat/liquid_glass_composer.dart';
@@ -37,11 +38,7 @@ import '../../../settings/presentation/widgets/web_search_connectors.dart'
     show providerDisplayName, showWebSearchPickerSheet, webSearchViewProvider;
 
 class ChatInput extends ConsumerStatefulWidget {
-  const ChatInput({
-    super.key,
-    this.composerKey,
-    this.enhanceButtonKey,
-  });
+  const ChatInput({super.key, this.composerKey, this.enhanceButtonKey});
 
   final GlobalKey? composerKey;
   final GlobalKey? enhanceButtonKey;
@@ -145,8 +142,11 @@ class _ChatInputState extends ConsumerState<ChatInput> {
             .where((s) => s.isEnabled)
             .toList();
         final matches = allSkills
-            .where((s) =>
-                s.id.startsWith(query) || s.title.toLowerCase().contains(query))
+            .where(
+              (s) =>
+                  s.id.startsWith(query) ||
+                  s.title.toLowerCase().contains(query),
+            )
             .toList();
         setState(() {
           _suggestions = matches;
@@ -178,8 +178,11 @@ class _ChatInputState extends ConsumerState<ChatInput> {
           text[wordStart - 1] != '\n') {
         wordStart--;
       }
-      final newText =
-          text.replaceRange(wordStart, cursorOffset, '/${skill.id} ');
+      final newText = text.replaceRange(
+        wordStart,
+        cursorOffset,
+        '/${skill.id} ',
+      );
       setState(() {
         _controller.text = newText;
         _controller.selection = TextSelection.fromPosition(
@@ -283,8 +286,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              AppLocalizations.of(context)
-                  .chatInputMessageTooLong(AppConstants.maxInputLength),
+              AppLocalizations.of(
+                context,
+              ).chatInputMessageTooLong(AppConstants.maxInputLength),
             ),
             backgroundColor: Theme.of(context).colorScheme.error,
           ),
@@ -310,14 +314,16 @@ class _ChatInputState extends ConsumerState<ChatInput> {
     final localState = ref.read(modelManagerProvider);
     final isLocalModel = localState.models.containsKey(selectedModel) &&
         localState.models[selectedModel]?.status == DownloadStatus.downloaded;
-    final isRemoteModel =
-        InferenceServiceFactory.isCloudSelection(selectedModel);
+    final isRemoteModel = InferenceServiceFactory.isCloudSelection(
+      selectedModel,
+    );
 
     if (!isLocalModel && !isRemoteModel) {
       final connectionChecker = ref.read(autoConnectionStatusProvider.notifier);
       await connectionChecker.refresh();
-      final connectionState =
-          await ref.read(autoConnectionStatusProvider.future);
+      final connectionState = await ref.read(
+        autoConnectionStatusProvider.future,
+      );
       if (!connectionState) {
         if (mounted) {
           await showGlassDialog(
@@ -327,10 +333,19 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                 AppIcons.cloudOffRounded,
                 color: Theme.of(dialogContext).colorScheme.error,
               ),
-              title: Text(AppLocalizations.of(context)
-                  .chatInputOllamaNotConnectedTitle),
+              title: Text(
+                ollamaIntegrationEnabled
+                    ? AppLocalizations.of(
+                        context,
+                      ).chatInputOllamaNotConnectedTitle
+                    : 'No model connected',
+              ),
               content: Text(
-                AppLocalizations.of(context).chatInputOllamaNotConnectedBody,
+                ollamaIntegrationEnabled
+                    ? AppLocalizations.of(
+                        context,
+                      ).chatInputOllamaNotConnectedBody
+                    : 'Set up an on-device model or connect NVIDIA NIM in Providers.',
               ),
               actions: [
                 TextButton(
@@ -475,11 +490,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
 
     try {
       final activeChatModel = ref.read(chatProvider).selectedModel;
-      final enhanced =
-          await ref.read(promptEnhancerProvider.notifier).enhancePrompt(
-                _controller.text,
-                fallbackModelId: activeChatModel,
-              );
+      final enhanced = await ref
+          .read(promptEnhancerProvider.notifier)
+          .enhancePrompt(_controller.text, fallbackModelId: activeChatModel);
 
       if (mounted) {
         setState(() {
@@ -578,8 +591,10 @@ class _ChatInputState extends ConsumerState<ChatInput> {
   /// it held the server URL, and Tools is turned on so the model can use the
   /// new tools in this chat (each call still asks for approval).
   Future<void> _connectMcpServer({String? initialUrl}) async {
-    final connected =
-        await showConnectMcpServerSheet(context, initialUrl: initialUrl);
+    final connected = await showConnectMcpServerSheet(
+      context,
+      initialUrl: initialUrl,
+    );
     if (!mounted || !connected) return;
     if (initialUrl != null && _controller.text.trim() == initialUrl) {
       _controller.clear();
@@ -744,8 +759,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16),
                               side: BorderSide(
-                                color: colorScheme.outlineVariant
-                                    .withValues(alpha: 0.2),
+                                color: colorScheme.outlineVariant.withValues(
+                                  alpha: 0.2,
+                                ),
                               ),
                             ),
                             child: InkWell(
@@ -756,7 +772,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                               borderRadius: BorderRadius.circular(16),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 16.0, vertical: 8.0),
+                                  horizontal: 16.0,
+                                  vertical: 8.0,
+                                ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -807,10 +825,8 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                     LogicalKeyboardKey.enter,
                     control: true,
                   ): _send,
-                  const SingleActivator(
-                    LogicalKeyboardKey.enter,
-                    meta: true,
-                  ): _send,
+                  const SingleActivator(LogicalKeyboardKey.enter, meta: true):
+                      _send,
                 },
                 child: LiquidGlassComposerShell(
                   composerKey: widget.composerKey,
@@ -839,8 +855,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                     vertical: 7,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: colorScheme.onSurface
-                                        .withValues(alpha: 0.08),
+                                    color: colorScheme.onSurface.withValues(
+                                      alpha: 0.08,
+                                    ),
                                     borderRadius: BorderRadius.circular(14),
                                     border: Border.all(
                                       color: colorScheme.outlineVariant
@@ -857,8 +874,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                       const SizedBox(width: 8),
                                       Expanded(
                                         child: Text(
-                                          AppLocalizations.of(context)
-                                              .chatInputEditingMessage,
+                                          AppLocalizations.of(
+                                            context,
+                                          ).chatInputEditingMessage,
                                           style: theme.textTheme.labelSmall
                                               ?.copyWith(
                                             color: colorScheme.onSurface,
@@ -872,8 +890,10 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                         child: IconButton(
                                           onPressed: () {
                                             ref
-                                                .read(editingMessageProvider
-                                                    .notifier)
+                                                .read(
+                                                  editingMessageProvider
+                                                      .notifier,
+                                                )
                                                 .clearEditingMessage();
                                             _controller.clear();
                                             setState(() {
@@ -906,8 +926,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                       for (final (i, bytes)
                                           in _selectedImages.indexed)
                                         Padding(
-                                          padding:
-                                              const EdgeInsets.only(right: 8),
+                                          padding: const EdgeInsets.only(
+                                            right: 8,
+                                          ),
                                           child: AttachmentImageTile(
                                             bytes: bytes,
                                             onTap: () =>
@@ -923,8 +944,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                       for (final (i, attachment)
                                           in _selectedFiles.indexed)
                                         Padding(
-                                          padding:
-                                              const EdgeInsets.only(right: 8),
+                                          padding: const EdgeInsets.only(
+                                            right: 8,
+                                          ),
                                           child: Semantics(
                                             label: AppLocalizations.of(context)
                                                 .chatInputAttachedFile(
@@ -989,10 +1011,7 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                         switchOutCurve: Curves.easeInCubic,
                         layoutBuilder: (current, previous) => Stack(
                           alignment: Alignment.topLeft,
-                          children: [
-                            ...previous,
-                            if (current != null) current,
-                          ],
+                          children: [...previous, if (current != null) current],
                         ),
                         child: isListening || _duneVisible
                             ? DictationDune(
@@ -1004,8 +1023,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                             : KeyedSubtree(
                                 key: const ValueKey('field'),
                                 child: Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(horizontal: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
                                   child: TextField(
                                     key: const ValueKey('textfield'),
                                     controller: _controller,
@@ -1022,15 +1042,18 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                         for (final skill in skills) {
                                           final token = '/${skill.id}';
                                           int start = 0;
-                                          while ((start =
-                                                  text.indexOf(token, start)) !=
+                                          while ((start = text.indexOf(
+                                                token,
+                                                start,
+                                              )) !=
                                               -1) {
                                             final end = start + token.length;
                                             if (offset >= start &&
                                                 offset <= end) {
                                               HapticFeedback.lightImpact();
                                               context.push(
-                                                  '/settings/skills/details/${skill.id}');
+                                                '/settings/skills/details/${skill.id}',
+                                              );
                                               return;
                                             }
                                             start = end;
@@ -1057,17 +1080,17 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                         null,
                                     decoration: InputDecoration(
                                       hintText: _isEnhancing
-                                          ? AppLocalizations.of(context)
-                                              .chatInputHintEnhancing
-                                          : AppLocalizations.of(context)
-                                              .chatInputHintMessage,
+                                          ? AppLocalizations.of(
+                                              context,
+                                            ).chatInputHintEnhancing
+                                          : AppLocalizations.of(
+                                              context,
+                                            ).chatInputHintMessage,
                                       hintStyle: TextStyle(
                                         color: _isEnhancing
                                             ? colorScheme.primary
                                             : colorScheme.onSurfaceVariant
-                                                .withValues(
-                                                alpha: 0.5,
-                                              ),
+                                                .withValues(alpha: 0.5),
                                         fontStyle: _isEnhancing
                                             ? FontStyle.italic
                                             : null,
@@ -1099,8 +1122,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                       // search and the persona picker.
                       _InputActionButton(
                         icon: AppIcons.add,
-                        tooltip:
-                            AppLocalizations.of(context).chatInputMoreActions,
+                        tooltip: AppLocalizations.of(
+                          context,
+                        ).chatInputMoreActions,
                         onTap: () => _showPlusSheet(
                           supportsImageInput: supportsImageInput,
                           isGenerating: isGenerating,
@@ -1118,9 +1142,7 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                           ? AppLocalizations.of(context).chatInputListening
                           : AppLocalizations.of(context).chatInputVoiceInput,
                       onTap: () {
-                        final notifier = ref.read(
-                          sttProvider.notifier,
-                        );
+                        final notifier = ref.read(sttProvider.notifier);
                         if (isListening) {
                           notifier.stopListening();
                         } else {
@@ -1155,9 +1177,7 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                   prefix.length + spacing.length + words.length;
                               _controller.selection =
                                   TextSelection.fromPosition(
-                                TextPosition(
-                                  offset: newCursorPosition,
-                                ),
+                                TextPosition(offset: newCursorPosition),
                               );
                             }
                           }).then((_) {
@@ -1201,10 +1221,12 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                               child: _InputActionButton(
                                 icon: AppIcons.globe,
                                 tooltip: useWebSearch
-                                    ? AppLocalizations.of(context)
-                                        .chatInputWebSearchEnabled
-                                    : AppLocalizations.of(context)
-                                        .chatInputWebSearchDisabled,
+                                    ? AppLocalizations.of(
+                                        context,
+                                      ).chatInputWebSearchEnabled
+                                    : AppLocalizations.of(
+                                        context,
+                                      ).chatInputWebSearchDisabled,
                                 onTap: _toggleWebSearch,
                                 isDisabled: isGenerating,
                                 colorScheme: colorScheme,
@@ -1259,9 +1281,7 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                               !isGenerating;
 
                           return AnimatedContainer(
-                            duration: const Duration(
-                              milliseconds: 200,
-                            ),
+                            duration: const Duration(milliseconds: 200),
                             curve: Curves.easeOutCubic,
                             width: 48,
                             height: 48,
@@ -1283,9 +1303,7 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                           context.push('/voice');
                                         },
                               icon: AnimatedSwitcher(
-                                duration: const Duration(
-                                  milliseconds: 200,
-                                ),
+                                duration: const Duration(milliseconds: 200),
                                 transitionBuilder: (child, animation) =>
                                     ScaleTransition(
                                   scale: animation,
@@ -1294,9 +1312,7 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                 child: isGenerating
                                     ? AppIcon(
                                         AppIcons.stop,
-                                        key: const ValueKey(
-                                          'stop_icon',
-                                        ),
+                                        key: const ValueKey('stop_icon'),
                                         color: colorScheme.onErrorContainer,
                                         size: 20,
                                         playOnAppear: true,
@@ -1304,18 +1320,14 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                     : canSend
                                         ? AppIcon(
                                             AppIcons.send,
-                                            key: const ValueKey(
-                                              'send_icon',
-                                            ),
+                                            key: const ValueKey('send_icon'),
                                             color: colorScheme.surface,
                                             size: 20,
                                             playOnAppear: true,
                                           )
                                         : Icon(
                                             Icons.graphic_eq_rounded,
-                                            key: const ValueKey(
-                                              'voice_icon',
-                                            ),
+                                            key: const ValueKey('voice_icon'),
                                             color: colorScheme.surface,
                                             size: 20,
                                           ),
@@ -1326,10 +1338,12 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                 minHeight: 48,
                               ),
                               tooltip: isGenerating
-                                  ? AppLocalizations.of(context)
-                                      .chatInputStopGenerating
-                                  : AppLocalizations.of(context)
-                                      .chatInputSendShortcut,
+                                  ? AppLocalizations.of(
+                                      context,
+                                    ).chatInputStopGenerating
+                                  : AppLocalizations.of(
+                                      context,
+                                    ).chatInputSendShortcut,
                             ),
                           );
                         },
@@ -1338,8 +1352,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                   ),
                   footerNote: Semantics(
                     button: true,
-                    label: AppLocalizations.of(context)
-                        .chatInputAiLimitationsLabel,
+                    label: AppLocalizations.of(
+                      context,
+                    ).chatInputAiLimitationsLabel,
                     excludeSemantics: true,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(8),
@@ -1347,17 +1362,22 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                         showGlassDialog(
                           context: context,
                           builder: (context) => GlassDialog.alert(
-                            title: Text(AppLocalizations.of(context)
-                                .chatInputAiLimitationsTitle),
+                            title: Text(
+                              AppLocalizations.of(
+                                context,
+                              ).chatInputAiLimitationsTitle,
+                            ),
                             content: Text(
-                              AppLocalizations.of(context)
-                                  .chatInputAiLimitationsBody,
+                              AppLocalizations.of(
+                                context,
+                              ).chatInputAiLimitationsBody,
                             ),
                             actions: [
                               TextButton(
                                 onPressed: () => Navigator.pop(context),
-                                child: Text(AppLocalizations.of(context)
-                                    .chatInputGotIt),
+                                child: Text(
+                                  AppLocalizations.of(context).chatInputGotIt,
+                                ),
                               ),
                             ],
                           ),
@@ -1369,8 +1389,9 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             child: Text(
-                              AppLocalizations.of(context)
-                                  .chatInputAiDisclaimer,
+                              AppLocalizations.of(
+                                context,
+                              ).chatInputAiDisclaimer,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               textAlign: TextAlign.center,
@@ -1461,10 +1482,7 @@ class _InputActionButtonState extends State<_InputActionButton> {
 class SkillHighlightController extends TextEditingController {
   final List<String> Function() getSkillIds;
 
-  SkillHighlightController({
-    required this.getSkillIds,
-    super.text,
-  });
+  SkillHighlightController({required this.getSkillIds, super.text});
 
   @override
   TextSpan buildTextSpan({

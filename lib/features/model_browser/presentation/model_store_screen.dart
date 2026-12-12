@@ -1,3 +1,4 @@
+import '../../../core/constants/fork_build_flags.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -52,9 +53,7 @@ enum _StoreCategory {
 String stripModelCardFrontmatter(String raw) {
   final trimmed = raw.trimLeft();
   if (!trimmed.startsWith('---')) return raw;
-  final match = RegExp(
-    r'^---\r?\n[\s\S]*?\r?\n---\r?\n?',
-  ).firstMatch(trimmed);
+  final match = RegExp(r'^---\r?\n[\s\S]*?\r?\n---\r?\n?').firstMatch(trimmed);
   if (match == null) return raw;
   return trimmed.substring(match.end).trimLeft();
 }
@@ -312,9 +311,13 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
                 options: const [
                   PocketSegmentOption(value: HfFormatFilter.all, label: 'All'),
                   PocketSegmentOption(
-                      value: HfFormatFilter.gguf, label: 'GGUF'),
+                    value: HfFormatFilter.gguf,
+                    label: 'GGUF',
+                  ),
                   PocketSegmentOption(
-                      value: HfFormatFilter.liteRtLm, label: 'LiteRT'),
+                    value: HfFormatFilter.liteRtLm,
+                    label: 'LiteRT',
+                  ),
                   PocketSegmentOption(value: HfFormatFilter.image, label: 'SD'),
                   PocketSegmentOption(value: HfFormatFilter.tts, label: 'TTS'),
                 ],
@@ -652,19 +655,23 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
     final managerState = ref.watch(modelManagerProvider);
     final localModels = managerState.models.values
         .where((m) => m.status == DownloadStatus.downloaded)
-        .where((m) =>
-            query.isEmpty ||
-            m.name.toLowerCase().contains(query) ||
-            m.id.toLowerCase().contains(query))
+        .where(
+          (m) =>
+              query.isEmpty ||
+              m.name.toLowerCase().contains(query) ||
+              m.id.toLowerCase().contains(query),
+        )
         .toList();
 
     final seenIds = localModels.map((m) => m.id).toSet();
     final storeOnlyModels = catalogModels
         .where((m) => installedIds.contains(m.id) && !seenIds.contains(m.id))
-        .where((m) =>
-            query.isEmpty ||
-            m.name.toLowerCase().contains(query) ||
-            m.id.toLowerCase().contains(query))
+        .where(
+          (m) =>
+              query.isEmpty ||
+              m.name.toLowerCase().contains(query) ||
+              m.id.toLowerCase().contains(query),
+        )
         .toList();
 
     final filteredImages = _installedImageModels
@@ -674,11 +681,13 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
         .where((m) => query.isEmpty || m.name.toLowerCase().contains(query))
         .toList();
     final filteredPacks = _installedTranslatorPacks
-        .where((code) =>
-            query.isEmpty ||
-            OfflineTranslatorService.displayNameFor(code)
-                .toLowerCase()
-                .contains(query))
+        .where(
+          (code) =>
+              query.isEmpty ||
+              OfflineTranslatorService.displayNameFor(
+                code,
+              ).toLowerCase().contains(query),
+        )
         .toList()
       ..sort();
 
@@ -709,7 +718,12 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
           const M3SectionHeader(title: 'Chat & On-Device Models'),
           for (final local in localModels)
             _buildInstalledLocalRow(
-                context, theme, colors, local, managerState),
+              context,
+              theme,
+              colors,
+              local,
+              managerState,
+            ),
           for (final storeModel in storeOnlyModels)
             _buildInstalledStoreRow(
               context,
@@ -747,8 +761,11 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
                       ),
                       IconButton(
                         tooltip: 'Delete',
-                        icon: Icon(LucideIcons.trash2,
-                            size: 18, color: colors.error),
+                        icon: Icon(
+                          LucideIcons.trash2,
+                          size: 18,
+                          color: colors.error,
+                        ),
                         onPressed: () async {
                           final ok = await showAppConfirm(
                             context: context,
@@ -807,8 +824,11 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
                       ),
                       IconButton(
                         tooltip: 'Delete',
-                        icon: Icon(LucideIcons.trash2,
-                            size: 18, color: colors.error),
+                        icon: Icon(
+                          LucideIcons.trash2,
+                          size: 18,
+                          color: colors.error,
+                        ),
                         onPressed: () async {
                           final ok = await showAppConfirm(
                             context: context,
@@ -853,11 +873,15 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
                       ),
                       IconButton(
                         tooltip: 'Delete pack',
-                        icon: Icon(LucideIcons.trash2,
-                            size: 18, color: colors.error),
+                        icon: Icon(
+                          LucideIcons.trash2,
+                          size: 18,
+                          color: colors.error,
+                        ),
                         onPressed: () async {
-                          final name =
-                              OfflineTranslatorService.displayNameFor(code);
+                          final name = OfflineTranslatorService.displayNameFor(
+                            code,
+                          );
                           final ok = await showAppConfirm(
                             context: context,
                             title: 'Delete $name pack?',
@@ -937,8 +961,11 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
                   ),
                   IconButton(
                     tooltip: 'Delete model',
-                    icon:
-                        Icon(LucideIcons.trash2, size: 18, color: colors.error),
+                    icon: Icon(
+                      LucideIcons.trash2,
+                      size: 18,
+                      color: colors.error,
+                    ),
                     onPressed: () =>
                         _confirmAndDeleteModel(local.id, local.name),
                   ),
@@ -954,8 +981,9 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
                       label: isLoaded ? 'Offload' : 'Load',
                       icon: isLoaded ? LucideIcons.powerOff : LucideIcons.zap,
                       onPressed: () async {
-                        final notifier =
-                            ref.read(modelManagerProvider.notifier);
+                        final notifier = ref.read(
+                          modelManagerProvider.notifier,
+                        );
                         if (isLoaded) {
                           notifier.unloadActiveModel();
                         } else {
@@ -1036,8 +1064,11 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
                   ),
                   IconButton(
                     tooltip: 'Delete model',
-                    icon:
-                        Icon(LucideIcons.trash2, size: 18, color: colors.error),
+                    icon: Icon(
+                      LucideIcons.trash2,
+                      size: 18,
+                      color: colors.error,
+                    ),
                     onPressed: () =>
                         _confirmAndDeleteModel(model.id, model.name),
                   ),
@@ -1053,8 +1084,9 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
                       label: isLoaded ? 'Offload' : 'Load',
                       icon: isLoaded ? LucideIcons.powerOff : LucideIcons.zap,
                       onPressed: () async {
-                        final notifier =
-                            ref.read(modelManagerProvider.notifier);
+                        final notifier = ref.read(
+                          modelManagerProvider.notifier,
+                        );
                         if (isLoaded) {
                           notifier.unloadActiveModel();
                         } else {
@@ -1228,17 +1260,13 @@ class _ModelStoreScreenState extends ConsumerState<ModelStoreScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: Column(
-                children: leftItems.map(buildCard).toList(),
-              ),
+              child: Column(children: leftItems.map(buildCard).toList()),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.only(top: 16),
-                child: Column(
-                  children: rightItems.map(buildCard).toList(),
-                ),
+                child: Column(children: rightItems.map(buildCard).toList()),
               ),
             ),
           ],
@@ -1604,8 +1632,9 @@ class _ModelProductDetailPageState
           cancelToken: cancelToken,
           onProgress: (p) {
             if (!mounted) return;
-            final mbDone =
-                (p.downloadedBytes / (1024 * 1024)).toStringAsFixed(0);
+            final mbDone = (p.downloadedBytes / (1024 * 1024)).toStringAsFixed(
+              0,
+            );
             final mbTotal = p.totalBytes > 0
                 ? (p.totalBytes / (1024 * 1024)).toStringAsFixed(0)
                 : '${model.sizeMb}';
@@ -1628,8 +1657,9 @@ class _ModelProductDetailPageState
           },
           onProgress: (p, phase) {
             if (!mounted) return;
-            final mbDone =
-                (p.downloadedBytes / (1024 * 1024)).toStringAsFixed(0);
+            final mbDone = (p.downloadedBytes / (1024 * 1024)).toStringAsFixed(
+              0,
+            );
             setState(() {
               _downloadProgress = p.progress.clamp(0.0, 1.0);
               _downloadLabel =
@@ -2073,10 +2103,7 @@ class _ModelProductDetailPageState
                     label: model.isGguf ? 'GGUF' : 'Cactus',
                   ),
                   if (model.license != null)
-                    _SpecPill(
-                      icon: LucideIcons.scale,
-                      label: model.license!,
-                    ),
+                    _SpecPill(icon: LucideIcons.scale, label: model.license!),
                 ],
               ),
               if (model.description != null &&
@@ -2284,8 +2311,10 @@ class _ModelProductDetailPageState
                       style: TextStyle(color: colors.onSurfaceVariant),
                     );
                   }
-                  final safeIdx =
-                      _selectedHfFileIndex.clamp(0, files.length - 1);
+                  final safeIdx = _selectedHfFileIndex.clamp(
+                    0,
+                    files.length - 1,
+                  );
                   return Column(
                     children: [
                       for (var i = 0; i < files.length; i++) ...[
@@ -2309,7 +2338,10 @@ class _ModelProductDetailPageState
                                 p.basename(files[i].filename).toLowerCase(),
                               ),
                           ollamaCommand:
-                              files[i].filename.toLowerCase().endsWith('.gguf')
+                              files[i].filename.toLowerCase().endsWith(
+                                            '.gguf',
+                                          ) &&
+                                      ollamaIntegrationEnabled
                                   ? ollamaRunCommand(model.id, files[i].type)
                                   : null,
                           onTap: () => setState(() => _selectedHfFileIndex = i),
@@ -2348,8 +2380,9 @@ class _ModelProductDetailPageState
             if (files.isEmpty) return const SizedBox.shrink();
             final selectedFile =
                 files[_selectedHfFileIndex.clamp(0, files.length - 1)];
-            final selectedFolderId =
-                ModelStorageService.folderIdForFilename(selectedFile.filename);
+            final selectedFolderId = ModelStorageService.folderIdForFilename(
+              selectedFile.filename,
+            );
             final selectedBaseLower =
                 p.basename(selectedFile.filename).toLowerCase();
             final installedImagePath = _installedImagePaths[selectedBaseLower];

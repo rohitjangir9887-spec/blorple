@@ -68,8 +68,10 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
       showGlassDialog(
         context: context,
         builder: (context) => GlassDialog.alert(
-          icon: AppIcon(AppIcons.errorOutlineRounded,
-              color: Theme.of(context).colorScheme.error),
+          icon: AppIcon(
+            AppIcons.errorOutlineRounded,
+            color: Theme.of(context).colorScheme.error,
+          ),
           title: const Text('Import Failed'),
           content: Text(e.toString()),
           actions: [
@@ -89,32 +91,34 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    ref.listen<String?>(
-      modelManagerProvider.select((s) => s.error),
-      (previous, next) {
-        if (next != null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  AppIcon(AppIcons.errorOutlineRounded,
-                      color: colorScheme.onError),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Operation failed: $next',
-                      style: TextStyle(color: colorScheme.onError),
-                    ),
+    ref.listen<String?>(modelManagerProvider.select((s) => s.error), (
+      previous,
+      next,
+    ) {
+      if (next != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                AppIcon(
+                  AppIcons.errorOutlineRounded,
+                  color: colorScheme.onError,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Operation failed: $next',
+                    style: TextStyle(color: colorScheme.onError),
                   ),
-                ],
-              ),
-              backgroundColor: colorScheme.error,
-              behavior: SnackBarBehavior.floating,
+                ),
+              ],
             ),
-          );
-        }
-      },
-    );
+            backgroundColor: colorScheme.error,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    });
 
     // Separate pre-configured catalog models from custom imported models
     final catalogModels =
@@ -203,28 +207,20 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
               child: M3SectionHeader(title: 'Installed'),
             ),
             SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (context, index) {
-                  final model = catalogModels[index];
-                  return _buildModelCatalogRow(context, model, state);
-                },
-                childCount: catalogModels.length,
-              ),
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final model = catalogModels[index];
+                return _buildModelCatalogRow(context, model, state);
+              }, childCount: catalogModels.length),
             ),
           ],
 
           if (customModels.isNotEmpty) ...[
-            const SliverToBoxAdapter(
-              child: M3SectionHeader(title: 'Imported'),
-            ),
+            const SliverToBoxAdapter(child: M3SectionHeader(title: 'Imported')),
             SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (context, index) {
-                  final model = customModels[index];
-                  return _buildModelCatalogRow(context, model, state);
-                },
-                childCount: customModels.length,
-              ),
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final model = customModels[index];
+                return _buildModelCatalogRow(context, model, state);
+              }, childCount: customModels.length),
             ),
           ],
 
@@ -236,7 +232,10 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
 
   /// Builds a modern Material 3 list card for GGUF model controls
   Widget _buildModelCatalogRow(
-      BuildContext context, LocalModel model, ModelManagerState state) {
+    BuildContext context,
+    LocalModel model,
+    ModelManagerState state,
+  ) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDownloading = state.activeDownloadId == model.id;
@@ -286,7 +285,9 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
                             if (model.isCustomImport) ...[
                               Container(
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 2),
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
                                 decoration: BoxDecoration(
                                   color: colorScheme.primaryContainer,
                                   borderRadius: BorderRadius.circular(12),
@@ -441,7 +442,10 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
 
   /// Builds appropriate action button (download, loading memory, unload or purge)
   Widget _buildActionWidget(
-      BuildContext context, LocalModel model, ModelManagerState state) {
+    BuildContext context,
+    LocalModel model,
+    ModelManagerState state,
+  ) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isLoaded = state.activeLoadedId == model.id;
@@ -482,8 +486,10 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
             HapticFeedback.lightImpact();
             _showTestModelDialog(context, model);
           },
-          icon:
-              AppIcon(AppIcons.offlineBoltOutlined, color: colorScheme.primary),
+          icon: AppIcon(
+            AppIcons.offlineBoltOutlined,
+            color: colorScheme.primary,
+          ),
           tooltip: 'Test model speed & completion',
         ),
         const SizedBox(width: 4),
@@ -511,8 +517,9 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
               if (success) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content:
-                        Text('"${model.name}" loaded in RAM successfully!'),
+                    content: Text(
+                      '"${model.name}" loaded in RAM successfully!',
+                    ),
                     backgroundColor: colorScheme.primary,
                     behavior: SnackBarBehavior.floating,
                   ),
@@ -528,8 +535,10 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
             HapticFeedback.selectionClick();
             _showDeleteConfirmDialog(context, model);
           },
-          icon:
-              AppIcon(AppIcons.deleteForeverRounded, color: colorScheme.error),
+          icon: AppIcon(
+            AppIcons.deleteForeverRounded,
+            color: colorScheme.error,
+          ),
           tooltip: 'Purge model from device',
         ),
       ],
@@ -538,15 +547,20 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
 
   /// Double check safety warning dialogue before deleting gigabyte models
   Future<void> _showDeleteConfirmDialog(
-      BuildContext context, LocalModel model) async {
+    BuildContext context,
+    LocalModel model,
+  ) async {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
     await showGlassDialog(
       context: context,
       builder: (context) => GlassDialog.alert(
-        icon: AppIcon(AppIcons.deleteSweepRounded,
-            color: colorScheme.error, size: 28),
+        icon: AppIcon(
+          AppIcons.deleteSweepRounded,
+          color: colorScheme.error,
+          size: 28,
+        ),
         title: const Text('Purge Model File?'),
         content: Text(
           'This will permanently delete "${model.name}" and release ${model.formattedSize} of disk space. You will have to redownload or re-import the file if needed again.',
@@ -574,7 +588,9 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
 
   /// Interactive modal dialog executing live offline FFI token generation tests
   Future<void> _showTestModelDialog(
-      BuildContext context, LocalModel model) async {
+    BuildContext context,
+    LocalModel model,
+  ) async {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
@@ -664,8 +680,11 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
             }
 
             return GlassDialog.alert(
-              icon: AppIcon(AppIcons.offlineBoltRounded,
-                  color: colorScheme.primary, size: 32),
+              icon: AppIcon(
+                AppIcons.offlineBoltRounded,
+                color: colorScheme.primary,
+                size: 32,
+              ),
               title: Text('Test "${model.name}"'),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -673,22 +692,25 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
                 children: [
                   Text(
                     'Prompt:',
-                    style: theme.textTheme.labelMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerHighest
-                          .withValues(alpha: 0.2),
+                      color: colorScheme.surfaceContainerHighest.withValues(
+                        alpha: 0.2,
+                      ),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       testPrompt,
-                      style: theme.textTheme.bodyMedium
-                          ?.copyWith(fontStyle: FontStyle.italic),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontStyle: FontStyle.italic,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -697,8 +719,9 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
                     children: [
                       Text(
                         'Offline Response Stream:',
-                        style: theme.textTheme.labelMedium
-                            ?.copyWith(fontWeight: FontWeight.bold),
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                       if (isTesting)
                         const SizedBox(
@@ -717,8 +740,10 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
                       color: colorScheme.surfaceContainerLow,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                          color: colorScheme.outlineVariant
-                              .withValues(alpha: 0.5)),
+                        color: colorScheme.outlineVariant.withValues(
+                          alpha: 0.5,
+                        ),
+                      ),
                     ),
                     child: SingleChildScrollView(
                       child: Text(
@@ -737,10 +762,13 @@ class _ModelCatalogScreenState extends ConsumerState<ModelCatalogScreen> {
                     const SizedBox(height: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
                       decoration: BoxDecoration(
-                        color: colorScheme.primaryContainer
-                            .withValues(alpha: 0.15),
+                        color: colorScheme.primaryContainer.withValues(
+                          alpha: 0.15,
+                        ),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Row(
@@ -878,7 +906,9 @@ class _ModelDetailsSheetContent extends ConsumerWidget {
                               if (model.provider != null) ...[
                                 Container(
                                   padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 2),
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: colorScheme.secondaryContainer,
                                     borderRadius: BorderRadius.circular(12),
@@ -967,7 +997,7 @@ class _ModelDetailsSheetContent extends ConsumerWidget {
                 const SizedBox(height: 8),
                 Text(
                   model.description ??
-                      'This GGUF file is registered in Blorple but cannot be loaded by the on-device runtime in this build, which only runs Cactus bundles from the Model Store. Serve it with Ollama or an OpenAI-compatible server to use it.',
+                      'This GGUF file is registered in Blorple but cannot be loaded by the on-device runtime in this build, which only runs Cactus bundles from the Model Store. Serve it with an OpenAI-compatible server to use it.',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                     height: 1.5,
@@ -992,14 +1022,18 @@ class _ModelDetailsSheetContent extends ConsumerWidget {
                     children: model.capabilities!.map((cap) {
                       return Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 6),
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
                         decoration: BoxDecoration(
-                          color: colorScheme.surfaceContainerHighest
-                              .withValues(alpha: 0.5),
+                          color: colorScheme.surfaceContainerHighest.withValues(
+                            alpha: 0.5,
+                          ),
                           borderRadius: BorderRadius.circular(16),
                           border: Border.all(
-                            color: colorScheme.outlineVariant
-                                .withValues(alpha: 0.5),
+                            color: colorScheme.outlineVariant.withValues(
+                              alpha: 0.5,
+                            ),
                           ),
                         ),
                         child: Row(
@@ -1041,7 +1075,10 @@ class _ModelDetailsSheetContent extends ConsumerWidget {
   }
 
   Widget _buildStatusBadge(
-      BuildContext context, LocalModel model, bool isLoaded) {
+    BuildContext context,
+    LocalModel model,
+    bool isLoaded,
+  ) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
@@ -1187,8 +1224,12 @@ class _ModelDetailsSheetContent extends ConsumerWidget {
     );
   }
 
-  Widget _buildFooterAction(BuildContext context, WidgetRef ref,
-      LocalModel model, ModelManagerState state) {
+  Widget _buildFooterAction(
+    BuildContext context,
+    WidgetRef ref,
+    LocalModel model,
+    ModelManagerState state,
+  ) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDownloading = state.activeDownloadId == model.id;
@@ -1256,14 +1297,16 @@ class _ModelDetailsSheetContent extends ConsumerWidget {
                   if (success) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content:
-                            Text('"${model.name}" loaded in RAM successfully!'),
+                        content: Text(
+                          '"${model.name}" loaded in RAM successfully!',
+                        ),
                         backgroundColor: colorScheme.primary,
                         behavior: SnackBarBehavior.floating,
                       ),
                     );
                     Navigator.pop(
-                        context); // Close details sheet upon successful load
+                      context,
+                    ); // Close details sheet upon successful load
                   }
                 },
                 icon: const AppIcon(AppIcons.powerRounded),

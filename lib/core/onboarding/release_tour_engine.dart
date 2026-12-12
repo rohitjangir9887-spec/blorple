@@ -328,13 +328,13 @@ class ReleaseTourRegistry {
         presentationMode: ReleasePresentationMode.notification,
         notificationTitle: 'Cinematic Onboarding, Live Shark & 4-Path Setup',
         notificationSummary:
-            'Tap Set up a model above for 1-tap GGUF weights, Ollama, or OpenAI servers — and tap open water to play with the ASCII shark.',
+            'Tap Set up a model above for 1-tap GGUF weights, NVIDIA NIM, or OpenAI servers — and tap open water to play with the ASCII shark.',
         steps: [
           ReleaseTourStep(
             targetKey: modelPickerKey ?? menuButtonKey,
             title: '4-Path Liquid Glass Model Setup & Live Shark',
             description:
-                'Tap the top model pill to download verified llama.cpp starter models inline, connect Local Ollama, link an OpenAI-compatible server, or import a .gguf file — while an interactive ASCII shark swims beneath empty chats.',
+                'Tap the top model pill to download verified llama.cpp starter models inline, connect NVIDIA NIM, link an OpenAI-compatible server, or import a .gguf file — while an interactive ASCII shark swims beneath empty chats.',
             tip:
                 'Tap open water to attract the shark, or tap the shark directly for a burst-dart and bubble spray.',
             spotlightRadius: 20,
@@ -767,8 +767,10 @@ class _ReleaseTourOverlayState extends State<ReleaseTourOverlay> {
             final placeAbove = spaceBelow < estimatedCardH + 20.0 &&
                 targetRect.top > estimatedCardH + mq.padding.top + 20.0;
 
-            final cardLeft = (targetRect.center.dx - cardWidth * 0.5)
-                .clamp(16.0, size.width - cardWidth - 16.0);
+            final cardLeft = (targetRect.center.dx - cardWidth * 0.5).clamp(
+              16.0,
+              size.width - cardWidth - 16.0,
+            );
 
             final cardBg =
                 isDark ? const Color(0xEB1C1A28) : const Color(0xF0FFFFFF);
@@ -862,8 +864,9 @@ class _ReleaseTourOverlayState extends State<ReleaseTourOverlay> {
                                         ),
                                         decoration: BoxDecoration(
                                           color: badgeBg,
-                                          borderRadius:
-                                              BorderRadius.circular(999),
+                                          borderRadius: BorderRadius.circular(
+                                            999,
+                                          ),
                                         ),
                                         child: Text(
                                           '${ctrl.activeRelease!.badgeLabel} · ${ctrl.stepIndex + 1}/${ctrl.totalSteps}',
@@ -964,8 +967,9 @@ class _ReleaseTourOverlayState extends State<ReleaseTourOverlay> {
                                             duration: const Duration(
                                               milliseconds: 200,
                                             ),
-                                            margin:
-                                                const EdgeInsets.only(right: 5),
+                                            margin: const EdgeInsets.only(
+                                              right: 5,
+                                            ),
                                             width: i == ctrl.stepIndex ? 18 : 6,
                                             height: 6,
                                             decoration: BoxDecoration(
@@ -1016,8 +1020,9 @@ class _ReleaseTourOverlayState extends State<ReleaseTourOverlay> {
                                               horizontal: 15,
                                             ),
                                             shape: const StadiumBorder(),
-                                            backgroundColor:
-                                                const Color(0xFF6366F1),
+                                            backgroundColor: const Color(
+                                              0xFF6366F1,
+                                            ),
                                             foregroundColor: Colors.white,
                                           ),
                                           child: Text(
@@ -1053,10 +1058,7 @@ class _ReleaseTourOverlayState extends State<ReleaseTourOverlay> {
 }
 
 class _SpotlightMaskPainter extends CustomPainter {
-  const _SpotlightMaskPainter({
-    required this.cutoutRect,
-    required this.radius,
-  });
+  const _SpotlightMaskPainter({required this.cutoutRect, required this.radius});
 
   final Rect cutoutRect;
   final double radius;
@@ -1064,16 +1066,18 @@ class _SpotlightMaskPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final fullPath = Path()..addRect(Offset.zero & size);
-    final holeRRect =
-        RRect.fromRectAndRadius(cutoutRect, Radius.circular(radius));
-    final holePath = Path()..addRRect(holeRRect);
-    final overlayPath =
-        Path.combine(PathOperation.difference, fullPath, holePath);
-
-    canvas.drawPath(
-      overlayPath,
-      Paint()..color = const Color(0xB305040C),
+    final holeRRect = RRect.fromRectAndRadius(
+      cutoutRect,
+      Radius.circular(radius),
     );
+    final holePath = Path()..addRRect(holeRRect);
+    final overlayPath = Path.combine(
+      PathOperation.difference,
+      fullPath,
+      holePath,
+    );
+
+    canvas.drawPath(overlayPath, Paint()..color = const Color(0xB305040C));
 
     final haloPaint = Paint()
       ..style = PaintingStyle.stroke
@@ -1153,17 +1157,20 @@ class _ReleaseNotificationBanner extends StatelessWidget {
                     child: Container(
                       padding: const EdgeInsets.fromLTRB(15, 12, 10, 13),
                       decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerHigh
-                            .withValues(alpha: isDark ? 0.88 : 0.94),
+                        color: colorScheme.surfaceContainerHigh.withValues(
+                          alpha: isDark ? 0.88 : 0.94,
+                        ),
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(
-                          color: colorScheme.outlineVariant
-                              .withValues(alpha: isDark ? 0.45 : 0.65),
+                          color: colorScheme.outlineVariant.withValues(
+                            alpha: isDark ? 0.45 : 0.65,
+                          ),
                         ),
                         boxShadow: <BoxShadow>[
                           BoxShadow(
-                            color: colorScheme.shadow
-                                .withValues(alpha: isDark ? 0.42 : 0.14),
+                            color: colorScheme.shadow.withValues(
+                              alpha: isDark ? 0.42 : 0.14,
+                            ),
                             blurRadius: 28,
                             offset: const Offset(0, 12),
                           ),
@@ -1183,9 +1190,10 @@ class _ReleaseNotificationBanner extends StatelessWidget {
                                     vertical: 2.5,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: colorScheme.primaryContainer
-                                        .withValues(
-                                            alpha: isDark ? 0.72 : 0.85),
+                                    color:
+                                        colorScheme.primaryContainer.withValues(
+                                      alpha: isDark ? 0.72 : 0.85,
+                                    ),
                                     borderRadius: BorderRadius.circular(999),
                                   ),
                                   child: Text(

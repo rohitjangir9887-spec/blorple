@@ -33,7 +33,7 @@ class OfflineNotificationPopup extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Models run on this phone with llama.cpp, or on a server you choose, such as Ollama or any OpenAI-compatible endpoint. Downloads, web search and updates use the network only when you turn them on.',
+              'Models run on this phone with llama.cpp, or on a server you choose, such as an OpenAI-compatible endpoint. Downloads, web search and updates use the network only when you turn them on.',
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -55,14 +55,10 @@ class OfflineNotificationPopup extends StatelessWidget {
             _buildStep(
               context,
               '2',
-              'Or connect your own Ollama or compatible server in Privacy and network',
+              'Or connect a compatible server in Privacy and network',
             ),
             const SizedBox(height: 8),
-            _buildStep(
-              context,
-              '3',
-              'Pick the model in chat and say hello',
-            ),
+            _buildStep(context, '3', 'Pick the model in chat and say hello'),
           ],
         ),
       ),

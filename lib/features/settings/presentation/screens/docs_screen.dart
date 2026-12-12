@@ -88,9 +88,9 @@ This grants Termux access to shared device storage; it is not required merely to
 - Check storage: `df -h`
 - Change mirrors if repository access fails: `termux-change-repo`
 
-## Important Boundary
+## Network note
 
-Ollama's official documentation lists macOS, Windows, and Linux. It does not document Android or Termux as a supported platform. Any Termux build is therefore a community or experimental setup whose commands and compatibility may change. Blorple can connect to a working HTTP endpoint, but it does not certify a Termux Ollama build.
+Local on-device models can work without internet. Cloud inference requires a compatible provider and an internet connection.
 
 ## More Information
 
@@ -98,54 +98,19 @@ Ollama's official documentation lists macOS, Windows, and Linux. It does not doc
 - [Termux packages repository](https://github.com/termux/termux-packages)
 ''';
 
-    const ollamaDocs = '''
-# Connect to Ollama
+    const nimDocs = '''
+# Connect NVIDIA NIM
 
-## Supported Host Platforms
+1. Open **Set up a model > NVIDIA NIM**.
+2. Enter an NVIDIA key and select **Save & load models**.
+3. Pick **NVIDIA NIM · Auto** or choose a supported chat model.
 
-Ollama's official quickstart supports macOS, Windows, and Linux. Install it on a trusted computer from the [official Ollama documentation](https://docs.ollama.com/quickstart), start it, and verify the host can list its installed models:
+The catalog does not validate access to every model. Send a test chat to verify the key.
+NIM is a cloud provider. Strict Offline blocks requests to NVIDIA.
+The app may send your prompt and attachments only when you use the provider.
 
-```bash
-ollama list
-```
-
-Blorple discovers the models actually returned by your chosen endpoint. It does not hardcode a recommended catalog because model availability, memory needs, formats, and capabilities change.
-
-## Connect Blorple
-
-1. Open **Settings > Providers > Ollama**.
-2. Enter the base URL, normally `http://HOST_IP:11434`.
-3. Use the connection test before starting a chat.
-4. Refresh models and choose one returned by the endpoint.
-
-`localhost` and `127.0.0.1` refer to the Android device itself. Use the computer's private LAN address when Ollama runs on another machine.
-
-## Allow LAN Access Carefully
-
-Ollama binds to `127.0.0.1:11434` by default. Its official FAQ documents `OLLAMA_HOST` for network exposure. Restrict access with your operating-system firewall and use only a trusted network; the plain HTTP endpoint is not an Internet-safe authentication boundary.
-
-Blorple sends prompts, conversation context, and requested embedding text to the endpoint you configure. These requests appear in the app's network audit. **Strict Offline Mode blocks non-loopback Ollama endpoints**, including private LAN hosts.
-
-## Model and Resource Guidance
-
-- Inspect installed models with `ollama list`; add or remove models using current Ollama documentation.
-- Model size alone does not predict whether a model will run well. Context length, quantization, available RAM, backend support, and thermal limits all matter.
-- Begin with a small quantized model that fits the host, then verify output quality and latency on your own hardware.
-- Ollama may offer cloud features. Consult its current privacy and local-only settings if you require a local-only host.
-
-## Troubleshooting
-
-- Confirm Ollama is running on the host.
-- Confirm the phone and host can reach each other on the selected network.
-- Check the host firewall and bind address.
-- Do not use `localhost` for a server running on another device.
-- Temporarily review Strict Offline Mode and the network audit; do not disable it without understanding the connection.
-
-## More Information
-
-- [Ollama quickstart](https://docs.ollama.com/quickstart)
-- [Ollama API reference](https://docs.ollama.com/api/introduction)
-- [Ollama networking FAQ](https://docs.ollama.com/faq)
+- [NVIDIA model catalog](https://build.nvidia.com/models)
+- [NVIDIA LLM API reference](https://docs.api.nvidia.com/nim/reference/llm-apis)
 ''';
 
     final theme = Theme.of(context);
@@ -186,7 +151,7 @@ Blorple sends prompts, conversation context, and requested embedding text to the
               indicatorColor: theme.colorScheme.primary,
               tabs: const [
                 Tab(text: 'Termux'),
-                Tab(text: 'Ollama'),
+                Tab(text: 'NVIDIA NIM'),
               ],
             ),
             Expanded(
@@ -194,7 +159,7 @@ Blorple sends prompts, conversation context, and requested embedding text to the
                 controller: _tabController,
                 children: [
                   _buildMarkdownTab(termuxDocs),
-                  _buildMarkdownTab(ollamaDocs),
+                  _buildMarkdownTab(nimDocs),
                 ],
               ),
             ),
