@@ -9,6 +9,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'generation_pipeline.dart';
 import 'inference_service.dart';
 import 'openai_server_web_ui.dart';
+import 'nvidia_nim_catalog.dart';
+import 'remote_provider_registry.dart';
+import 'network_policy_service.dart';
+import 'turn_intent.dart';
+import 'tool_permission_store.dart';
 
 /// Configuration for the embedded OpenAI-compatible server.
 ///
@@ -113,6 +118,7 @@ class OpenAiServerService {
   final Future<List<LLMModel>> Function() _listModels;
   final Future<List<double>> Function(String text, String modelId) _embed;
   final FlutterSecureStorage _secureStorage;
+  final ToolExecutionPolicy Function(String toolId)? _toolPolicy;
   final List<HttpServer> _servers = [];
   OpenAiServerConfig _config = const OpenAiServerConfig();
   String? _activeApiKey;
@@ -125,7 +131,9 @@ class OpenAiServerService {
     required Future<List<LLMModel>> Function() listModels,
     required Future<List<double>> Function(String text, String modelId) embed,
     FlutterSecureStorage? secureStorage,
-  })  : _pipeline = pipeline,
+    ToolExecutionPolicy Function(String toolId)? toolPolicy,
+  })  : _toolPolicy = toolPolicy,
+        _pipeline = pipeline,
         _listModels = listModels,
         _embed = embed,
         _secureStorage = secureStorage ?? const FlutterSecureStorage();
@@ -393,12 +401,48 @@ class OpenAiServerService {
       );
     }).toList(growable: false);
     final maxTokens = (body['max_tokens'] as num?)?.toInt() ?? 512;
+    final selection = RemoteProviderConfig.decodeSelection(model);
+    final isNim = selection?.providerId == NvidiaNimCatalog.providerId;
+    final userMessage = messages.where((m) => m.role == 'user').lastOrNull;
+    final intent = const TurnIntentClassifier().classify(
+      userMessage?.content ?? '',
+    );
+    final toolsAllowed = isNim &&
+        body['blorple_readonly_tools'] == true &&
+        !intent.chitChat &&
+        !NetworkPolicyService().isStrictOfflineMode;
+    ToolExecutionPolicy policy(String tool) =>
+        _toolPolicy?.call(tool) ??
+        (tool == 'calculator'
+            ? ToolExecutionPolicy.autoRun
+            : ToolExecutionPolicy.disabled);
+    final allowedTools = <String>{
+      if (toolsAllowed)
+        for (final tool in NvidiaNimCatalog.readOnlyTools)
+          if (tool != 'fetch_url' &&
+              policy(tool) == ToolExecutionPolicy.autoRun &&
+              (intent.tools.contains(tool) ||
+                  (tool == 'web_search' && intent.wantsWeb)))
+            tool,
+    };
+    GenerationOptions generationOptions([GenerationCancellationToken? token]) =>
+        GenerationOptions(
+          enableTools: allowedTools.isNotEmpty,
+          allowedTools: allowedTools,
+          maxToolRounds: 3,
+          maxSearchCallsPerTurn: 3,
+          cancellationToken: token,
+          toolPolicyResolver: (tool) => policy(tool.name),
+        );
     final generation = ChatRequest(
       modelId: model,
       messages: messages,
       temperature: (body['temperature'] as num?)?.toDouble() ?? 0.7,
       topP: (body['top_p'] as num?)?.toDouble() ?? 0.9,
       maxTokens: maxTokens,
+      enableThinking: !isNim || intent.needsReasoning,
+      requireToolCall:
+          intent.forcedTool != null && allowedTools.contains(intent.forcedTool),
     );
     final created = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final id = 'chatcmpl-${DateTime.now().microsecondsSinceEpoch}';
@@ -417,12 +461,13 @@ class OpenAiServerService {
         final source = _withIdleTimeout(
           _pipeline.stream(
             generation,
-            options: GenerationOptions(cancellationToken: cancellation),
+            options: generationOptions(cancellation),
           ),
           _config.requestTimeout,
           onTimeout: cancellation.cancel,
         );
         await for (final token in source) {
+          if (token.isThinking) continue;
           request.response.write('data: ${jsonEncode({
                 'id': id,
                 'object': 'chat.completion.chunk',
@@ -473,8 +518,9 @@ class OpenAiServerService {
     }
     final GenerationResult result;
     try {
-      result =
-          await _pipeline.complete(generation).timeout(_config.requestTimeout);
+      result = await _pipeline
+          .complete(generation, options: generationOptions())
+          .timeout(_config.requestTimeout);
     } on TimeoutException {
       throw const _HttpFailure(
         HttpStatus.gatewayTimeout,

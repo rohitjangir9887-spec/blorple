@@ -64,7 +64,7 @@ android {
 
     defaultConfig {
         applicationId = "app.blorple.android"
-        if (nimPreview) applicationIdSuffix = ".nimpreview"
+        if (nimPreview) applicationIdSuffix = ".nimpreview2"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         // Keep versionCode above the 4xxx builds some local APKs were made

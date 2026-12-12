@@ -13,6 +13,7 @@ import 'local_memory_service.dart';
 import 'local_runtime_router.dart';
 import 'ollama_inference_service.dart';
 import 'openai_compatible_inference_service.dart';
+import 'nvidia_nim_catalog.dart';
 import 'prompt_composer.dart';
 import 'tiny_tool_router_service.dart';
 import 'tool_calling_service.dart';
@@ -144,6 +145,33 @@ class GenerationOptions {
     this.confirmTool,
     this.toolPolicyResolver,
   });
+
+  GenerationOptions forNim() {
+    final safeTools =
+        allowedTools?.intersection(NvidiaNimCatalog.readOnlyTools) ??
+            NvidiaNimCatalog.readOnlyTools;
+    return GenerationOptions(
+      enableMemory: enableMemory,
+      enableTools: enableTools && safeTools.isNotEmpty,
+      enableMemoryExtraction: enableMemoryExtraction,
+      allowedTools: safeTools,
+      maxToolRounds: maxToolRounds,
+      contextLength: contextLength,
+      conversationId: conversationId,
+      basePolicy: basePolicy,
+      modelInstructions: modelInstructions,
+      documentContext: documentContext,
+      runtimeContext: runtimeContext,
+      forceCompaction: forceCompaction,
+      maxSearchCallsPerTurn: maxSearchCallsPerTurn,
+      cancellationToken: cancellationToken,
+      onCompactionEvent: onCompactionEvent,
+      onToolEvent: onToolEvent,
+      confirmTool: confirmTool,
+      toolPolicyResolver: toolPolicyResolver,
+      // Do not offer sidecar or dynamic skill actions to a cloud model.
+    );
+  }
 }
 
 class GenerationResult {
@@ -216,12 +244,29 @@ class GenerationPipeline {
         _promptComposer = promptComposer ?? const PromptComposer(),
         _summaryRepository = summaryRepository;
 
+  bool _isNim(InferenceService service) =>
+      service is OpenAiCompatibleInferenceService && service.isNvidiaNim;
+
+  String? _quickNimGreeting(ChatRequest request, InferenceService service) {
+    if (!_isNim(service) || request.webGrounding) return null;
+    final message = request.messages.lastOrNull;
+    if (message == null ||
+        message.role != 'user' ||
+        (message.images?.isNotEmpty ?? false) ||
+        (message.audioPaths?.isNotEmpty ?? false)) return null;
+    return NvidiaNimCatalog.quickGreeting(message.content);
+  }
+
   Future<PreparedGeneration> prepare(
     ChatRequest request, {
     GenerationOptions options = const GenerationOptions(),
   }) async {
     final service = await _resolveInference(request.modelId);
-    return _prepareWithService(request, service, options);
+    return _prepareWithService(
+      request,
+      service,
+      _isNim(service) ? options.forNim() : options,
+    );
   }
 
   Future<({int contextLength, bool usesNativeToolSchemas})>
@@ -363,6 +408,19 @@ class GenerationPipeline {
           allowedTools: options.allowedTools,
         );
       }
+    }
+
+    if (_isNim(service)) {
+      final instructions = <String>[
+        'Return one concise final answer, without internal analysis or '
+            'repeated drafts. Reply in the user’s language.',
+        if (toolInstructions != null) toolInstructions,
+        if (request.requireToolCall && nativeToolSchemas.isNotEmpty)
+          'If a tool result is not present yet, call the requested tool '
+              'with its documented JSON. Once a result is present, answer '
+              'from it without repeating the same call.',
+      ];
+      toolInstructions = instructions.join('\n');
     }
 
     PromptComposition composePrompt() => _promptComposer.composePrefixStable(
@@ -568,12 +626,12 @@ class GenerationPipeline {
         topP: request.topP,
         topK: request.topK,
         maxTokens: effectiveMaxTokens,
-        tools: nativeToolSchemas,
+        tools: _isNim(service) ? const [] : nativeToolSchemas,
         webGrounding: request.webGrounding,
         groundingRegion: request.groundingRegion,
         enableThinking: request.enableThinking,
         thinkingBudgetTokens: request.thinkingBudgetTokens,
-        requireToolCall: request.requireToolCall,
+        requireToolCall: !_isNim(service) && request.requireToolCall,
       ),
       memories,
       rollingSummary: compaction.rollingSummary,
@@ -586,6 +644,13 @@ class GenerationPipeline {
     GenerationOptions options = const GenerationOptions(),
   }) async* {
     final service = await _resolveInference(request.modelId);
+    final greeting = _quickNimGreeting(request, service);
+    if (greeting != null) {
+      options.cancellationToken?.throwIfCancelled();
+      yield ChatToken(text: greeting);
+      return;
+    }
+    if (_isNim(service)) options = options.forNim();
     final prepared = await _prepareWithService(request, service, options);
     if (!options.enableTools) {
       await for (final token in service.chatStream(prepared.request)) {
@@ -595,7 +660,15 @@ class GenerationPipeline {
       await _extractMemories(service, request, options);
       return;
     }
-    yield* _streamAgentLoop(service, prepared.request, options);
+    if (_isNim(service)) {
+      // Buffer only NIM tool-enabled rounds. A model draft must not flash
+      // before a real tool result and a second, final answer.
+      final result = await _runAgentLoop(service, prepared.request, options);
+      options.cancellationToken?.throwIfCancelled();
+      yield ChatToken(text: result.text);
+    } else {
+      yield* _streamAgentLoop(service, prepared.request, options);
+    }
     await _extractMemories(service, request, options);
   }
 
@@ -604,6 +677,16 @@ class GenerationPipeline {
     GenerationOptions options = const GenerationOptions(),
   }) async {
     final service = await _resolveInference(request.modelId);
+    final greeting = _quickNimGreeting(request, service);
+    if (greeting != null) {
+      options.cancellationToken?.throwIfCancelled();
+      return GenerationResult(
+        text: greeting,
+        metrics: const InferenceMetrics(),
+        memoriesUsed: const [],
+      );
+    }
+    if (_isNim(service)) options = options.forNim();
     final prepared = await _prepareWithService(request, service, options);
     final output = options.enableTools
         ? await _runAgentLoop(service, prepared.request, options)
@@ -673,6 +756,10 @@ class GenerationPipeline {
         options.cancellationToken?.throwIfCancelled();
         final chunk = token.text;
         if (chunk.isEmpty) continue;
+        if (token.isThinking) {
+          yield token;
+          continue;
+        }
         roundBuffer.write(chunk);
 
         if (streamingProse) {
@@ -941,7 +1028,9 @@ class GenerationPipeline {
         ),
         options,
       );
-      final calls = toolService.parseToolCalls(response);
+      final calls = _isNim(service)
+          ? _parseNimToolResponse(response, toolService, options.allowedTools)
+          : toolService.parseToolCalls(response);
       if (calls.isEmpty) {
         if (_looksLikeTruncatedToolCall(response)) {
           throw ContextExhaustedError(
@@ -994,6 +1083,32 @@ class GenerationPipeline {
       }
     }
     throw AgentLoopLimitError(options.maxToolRounds);
+  }
+
+  List<ParsedToolCall> _parseNimToolResponse(
+    String response,
+    ToolCallingService tools,
+    Set<String>? allowed,
+  ) {
+    // Ignore tool-shaped examples quoted inside ordinary model replies.
+    final text = response
+        .trim()
+        .replaceFirst(
+          RegExp(r'^`{3}(?:json)?\s*', caseSensitive: false),
+          '',
+        )
+        .replaceFirst(RegExp(r'\s*`{3}$'), '');
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is! Map<String, dynamic> ||
+          decoded.length != 2 ||
+          decoded['tool'] is! String ||
+          decoded['arguments'] is! Map ||
+          !(allowed?.contains(decoded['tool']) ?? false)) return const [];
+      return tools.parseToolCalls(text);
+    } on FormatException {
+      return const [];
+    }
   }
 
   static const Set<String> _searchBudgetToolNames = {

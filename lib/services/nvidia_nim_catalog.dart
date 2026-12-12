@@ -11,6 +11,34 @@ class NvidiaNimCatalog {
   static const nanoOmni = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
   static const step = 'stepfun-ai/step-5-preview';
 
+  // Limit new cloud-powered tool execution to existing read-only endpoints.
+  static const readOnlyTools = {
+    'calculator',
+    'web_search',
+    'fetch_url',
+    'wikipedia_search',
+    'arxiv_search',
+  };
+
+  static const thinkingSwitchModels = {lightning, ultra};
+
+  static String? quickGreeting(String? message) {
+    final normalized = message
+        ?.trim()
+        .toLowerCase()
+        .replaceFirst(RegExp(r'[?.!,]+$'), '')
+        .trim();
+    if (normalized == null) return null;
+    if (RegExp(r'^(hi+|hello+|hey+)$').hasMatch(normalized)) {
+      return 'Hi! How can I help?';
+    }
+    if (normalized == 'how are you') return 'I’m here and ready to help!';
+    if (const {'नमस्ते', 'नमस्कार', 'namaste'}.contains(normalized)) {
+      return 'नमस्ते! कैसे मदद करूँ?';
+    }
+    return null;
+  }
+
   static const visionModels = {
     superVl,
     nanoOmni,

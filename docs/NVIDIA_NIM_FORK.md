@@ -11,8 +11,13 @@ not every ID is a chat model, and grants and quotas vary by key. Auto first
 tries Nemotron Lightning for text and Super VL for images. It may try two
 compatible alternatives before any response is shown. It never sends images
 to a text-only model, retries an invalid key, or switches after output begins.
-The list of known capabilities is conservative. Audio/video and structured
-tool calling through this new provider are not implemented.
+The list of known capabilities is conservative. The NVIDIA cloud adapter uses Blorple’s existing permission-checked tool
+loop without sending native tool schemas. It permits calculator, search,
+public page reading, Wikipedia and arXiv on Android when enabled.
+The embedded browser chat uses calculator and search tools only when the app
+owner configured those tools to Auto-run; it never bypasses Ask or Disabled
+settings and does not fetch arbitrary URL targets. The marketing site remains separate. Audio/video are not implemented. Simple greetings are answered
+briefly on-device and reasoning tokens are excluded from chat output.
 
 The dedicated Ollama route is off by default in this fork build; local models
 and existing other providers stay available. Existing chats are not rewritten.

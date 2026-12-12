@@ -21,11 +21,61 @@ class _RemoteHttpError extends RemoteProviderError {
       : super('Remote completion returned HTTP $status.');
 }
 
+/// Some servers return a leading <think> block in their text channel rather
+/// than a separate reasoning delta. Drop it even when tags span SSE chunks.
+class _NimAnswerStart {
+  static const tags = {'<think>': '</think>', '<analysis>': '</analysis>'};
+  var _pending = '';
+  String? _close;
+  var _started = false;
+
+  String push(String part) {
+    if (_started) return part;
+    _pending += part;
+    final close = _close;
+    if (close != null) {
+      final end = _pending.toLowerCase().indexOf(close);
+      if (end < 0) {
+        if (_pending.length > close.length) {
+          _pending = _pending.substring(_pending.length - close.length);
+        }
+        return '';
+      }
+      final rest = _pending.substring(end + close.length).trimLeft();
+      _pending = '';
+      _close = null;
+      return push(rest);
+    }
+    final trimmed = _pending.trimLeft();
+    final lower = trimmed.toLowerCase();
+    for (final open in tags.keys) {
+      if (lower.startsWith(open)) {
+        final rest = trimmed.substring(open.length);
+        _pending = '';
+        _close = tags[open];
+        return push(rest);
+      }
+    }
+    if (tags.keys.any((open) => open.startsWith(lower))) {
+      if (lower.isEmpty) _pending = '';
+      return '';
+    }
+    _started = true;
+    final result = _pending;
+    _pending = '';
+    return result;
+  }
+
+  String finish() =>
+      _close == null && !_pending.trimLeft().startsWith('<') ? _pending : '';
+}
+
 class OpenAiCompatibleInferenceService implements InferenceService {
   final RemoteProviderConfig config;
   final NetworkGateway _network;
   Set<String> _nimModels = const {};
-  bool get _isNim => NvidiaNimCatalog.isHosted(Uri.tryParse(config.baseUrl));
+  bool get isNvidiaNim =>
+      NvidiaNimCatalog.isHosted(Uri.tryParse(config.baseUrl));
   InferenceMetrics _lastMetrics = const InferenceMetrics();
 
   OpenAiCompatibleInferenceService(this.config, {NetworkGateway? network})
@@ -105,7 +155,7 @@ class OpenAiCompatibleInferenceService implements InferenceService {
     if (data is! List) {
       throw const RemoteProviderError('Remote model list is malformed.');
     }
-    if (_isNim) {
+    if (isNvidiaNim) {
       final chatModels = data.whereType<Map>().where(NvidiaNimCatalog.isChat);
       _nimModels = chatModels.map((item) => item['id'] as String).toSet();
       return [
@@ -161,7 +211,7 @@ class OpenAiCompatibleInferenceService implements InferenceService {
   @override
   Stream<ChatToken> chatStream(ChatRequest request) async* {
     final selected = _modelFromSelection(request.modelId);
-    if (!_isNim) {
+    if (!isNvidiaNim) {
       yield* _streamModel(request, selected);
       return;
     }
@@ -171,11 +221,6 @@ class OpenAiCompatibleInferenceService implements InferenceService {
     if (request.messages.any((m) => m.audioPaths?.isNotEmpty ?? false)) {
       throw const RemoteProviderError(
         'Audio is not supported by this NIM chat integration.',
-      );
-    }
-    if (request.tools.isNotEmpty || request.requireToolCall) {
-      throw const RemoteProviderError(
-        'Structured tool calls are not supported by this NIM integration.',
       );
     }
     final images = request.messages.any((m) => m.images?.isNotEmpty ?? false);
@@ -259,8 +304,15 @@ class OpenAiCompatibleInferenceService implements InferenceService {
       'top_p': request.topP,
       'max_tokens': request.maxTokens,
       'stream': config.streaming,
-      if (config.streaming && !_isNim)
+      if (config.streaming && !isNvidiaNim)
         'stream_options': {'include_usage': true},
+      if (isNvidiaNim && NvidiaNimCatalog.thinkingSwitchModels.contains(model))
+        'chat_template_kwargs': {'enable_thinking': request.enableThinking},
+      if (isNvidiaNim &&
+          NvidiaNimCatalog.thinkingSwitchModels.contains(model) &&
+          request.enableThinking &&
+          request.thinkingBudgetTokens != null)
+        'reasoning_budget': request.thinkingBudgetTokens,
     };
     if (request.webGrounding) {
       final plan = const NativeGroundingPlanner().planForChatCompletions(
@@ -301,12 +353,15 @@ class OpenAiCompatibleInferenceService implements InferenceService {
       final usage = decoded['usage'] as Map?;
       promptTokens = (usage?['prompt_tokens'] as num?)?.toInt() ?? 0;
       completionTokens = (usage?['completion_tokens'] as num?)?.toInt() ?? 0;
-      completionCharacters = content.length;
-      yield ChatToken(text: content);
+      final filter = isNvidiaNim ? _NimAnswerStart() : null;
+      final visible =
+          filter == null ? content : filter.push(content) + filter.finish();
+      completionCharacters = visible.length;
+      if (visible.isNotEmpty) yield ChatToken(text: visible);
     } else {
       final requestMessage = http.Request('POST', _endpoint('chat/completions'))
         ..headers.addAll(_headers)
-        ..followRedirects = !_isNim
+        ..followRedirects = !isNvidiaNim
         ..body = jsonEncode(body);
       final response = await _network
           .send(
@@ -325,6 +380,7 @@ class OpenAiCompatibleInferenceService implements InferenceService {
           response.headers['retry-after'],
         );
       }
+      final filter = isNvidiaNim ? _NimAnswerStart() : null;
       await for (final line in response.stream
           .timeout(const Duration(minutes: 3))
           .transform(utf8.decoder)
@@ -346,18 +402,18 @@ class OpenAiCompatibleInferenceService implements InferenceService {
           continue;
         }
         final delta = (choices.first as Map)['delta'];
-        if (_isNim && delta is Map) {
-          final reasoning = delta['reasoning_content'];
-          if (reasoning is String && reasoning.isNotEmpty) {
-            yield ChatToken(text: reasoning, isThinking: true);
-          }
-        }
+        // NVIDIA sends a separate reasoning channel. It is not answer text
+        // and must never enter the text-tool parser or a visible chat bubble.
         final content = delta is Map ? delta['content'] as String? : null;
         if (content != null && content.isNotEmpty) {
-          completionCharacters += content.length;
-          yield ChatToken(text: content);
+          final visible = filter?.push(content) ?? content;
+          completionCharacters += visible.length;
+          if (visible.isNotEmpty) yield ChatToken(text: visible);
         }
       }
+      final tail = filter?.finish() ?? '';
+      completionCharacters += tail.length;
+      if (tail.isNotEmpty) yield ChatToken(text: tail);
     }
     stopwatch.stop();
     final estimated = completionTokens == 0;
@@ -379,7 +435,7 @@ class OpenAiCompatibleInferenceService implements InferenceService {
     if (message.images == null || message.images!.isEmpty) {
       return {'role': message.role, 'content': message.content};
     }
-    final vision = _isNim
+    final vision = isNvidiaNim
         ? NvidiaNimCatalog.visionModels.contains(model)
         : config.supportsVision;
     if (!vision) {

@@ -337,6 +337,7 @@ const String openAiServerWebUiHtml = r'''<!DOCTYPE html>
         body: JSON.stringify({
           model,
           stream: true,
+          blorple_readonly_tools: true,
           messages: history
         })
       });

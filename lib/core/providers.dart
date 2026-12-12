@@ -258,7 +258,9 @@ final generationPipelineProvider = Provider<GenerationPipeline>((ref) {
 final openAiServerServiceProvider = Provider<OpenAiServerService>((ref) {
   final factory = ref.watch(inferenceServiceFactoryProvider);
   final remoteRegistry = ref.watch(remoteProviderRegistryProvider);
+  final permissions = ToolPermissionStore(ref.watch(storageServiceProvider));
   final service = OpenAiServerService(
+    toolPolicy: permissions.policyFor,
     pipeline: ref.watch(generationPipelineProvider),
     listModels: () async {
       final models = <LLMModel>[];
