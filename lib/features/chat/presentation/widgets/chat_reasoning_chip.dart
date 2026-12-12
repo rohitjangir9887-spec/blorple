@@ -6,7 +6,12 @@ import '../../../code/domain/code_models.dart';
 import '../../../code/presentation/widgets/reasoning_level_sheet.dart';
 import '../../../code/providers/code_providers.dart';
 import '../../../code/services/agent_chat_inference_service.dart';
+import '../../../../design_system/design_system.dart';
+import '../../../../services/nim_response_mode.dart';
+import '../../../../services/nvidia_nim_catalog.dart';
+import '../../../../services/remote_provider_registry.dart';
 import '../providers/chat_provider.dart';
+import '../providers/nim_response_mode_provider.dart';
 
 /// Reasoning pill in the chat composer. Shown when the selected chat model
 /// is a coding agent model that reports reasoning levels; the choice is the
@@ -17,6 +22,43 @@ class ChatReasoningChip extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final selected = ref.watch(chatProvider.select((s) => s.selectedModel));
+    if (RemoteProviderConfig.decodeSelection(selected)?.providerId ==
+        NvidiaNimCatalog.providerId) {
+      final mode = ref.watch(nimResponseModeProvider);
+      return IconButton(
+        tooltip: 'NVIDIA response mode: ${mode.label}',
+        icon: const Icon(LucideIcons.brain, size: 17),
+        constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        onPressed: () async {
+          final picked = await showGlassSheet<NimResponseMode>(
+            context: context,
+            builder: (sheetContext) => SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const ListTile(title: Text('NVIDIA response mode')),
+                  for (final candidate in NimResponseMode.values)
+                    ListTile(
+                      title: Text(candidate.label),
+                      subtitle: Text(candidate.detail),
+                      trailing: candidate == mode
+                          ? const Icon(Icons.check_rounded)
+                          : null,
+                      onTap: () => Navigator.pop(sheetContext, candidate),
+                    ),
+                ],
+              ),
+            ),
+          );
+          if (picked != null && context.mounted) {
+            ref.read(nimResponseModeProvider.notifier).select(picked);
+          }
+        },
+      );
+    }
     final parsed = AgentChatInferenceService.parse(selected);
     if (parsed == null) return const SizedBox.shrink();
     final models =

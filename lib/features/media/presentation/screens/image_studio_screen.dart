@@ -17,8 +17,21 @@ import '../../../chat/presentation/dialogs/report_response_dialog.dart';
 
 /// On-device Image Studio (Local Stable Diffusion text-to-image via `llamadart`
 /// + ML Kit Subject Segmentation background removal) in Liquid Glass.
+class ChatImageStudioRequest {
+  const ChatImageStudioRequest(this.prompt);
+  final String prompt;
+}
+
+class ChatImageStudioResult {
+  const ChatImageStudioResult(this.filePath, this.prompt);
+  final String filePath;
+  final String prompt;
+}
+
 class ImageStudioScreen extends ConsumerStatefulWidget {
-  const ImageStudioScreen({super.key});
+  const ImageStudioScreen({super.key, this.chatRequest});
+
+  final ChatImageStudioRequest? chatRequest;
 
   @override
   ConsumerState<ImageStudioScreen> createState() => _ImageStudioScreenState();
@@ -42,6 +55,7 @@ class _ImageStudioScreenState extends ConsumerState<ImageStudioScreen> {
   bool _generating = false;
   ImageStudioProgress? _progress;
   GeneratedImageOutput? _generated;
+  String _generatedPrompt = '';
 
   bool _removingBg = false;
   String? _bgSourcePath;
@@ -52,6 +66,7 @@ class _ImageStudioScreenState extends ConsumerState<ImageStudioScreen> {
   @override
   void initState() {
     super.initState();
+    _promptController.text = widget.chatRequest?.prompt ?? '';
     _loadInitial();
   }
 
@@ -114,7 +129,8 @@ class _ImageStudioScreenState extends ConsumerState<ImageStudioScreen> {
       });
       return;
     }
-    if (_promptController.text.trim().isEmpty) {
+    final submittedPrompt = _promptController.text.trim();
+    if (submittedPrompt.isEmpty) {
       setState(() => _error = 'Describe the image you want to create.');
       return;
     }
@@ -130,7 +146,7 @@ class _ImageStudioScreenState extends ConsumerState<ImageStudioScreen> {
     try {
       final output = await studio.generateImage(
         model: model,
-        prompt: _promptController.text,
+        prompt: submittedPrompt,
         negativePrompt: _negativeController.text,
         width: _size,
         height: _size,
@@ -143,6 +159,7 @@ class _ImageStudioScreenState extends ConsumerState<ImageStudioScreen> {
       if (!mounted) return;
       setState(() {
         _generated = output;
+        _generatedPrompt = submittedPrompt;
         _generating = false;
         _progress = null;
       });
@@ -528,6 +545,20 @@ class _ImageStudioScreenState extends ConsumerState<ImageStudioScreen> {
                       ),
                     ],
                   ),
+                  if (widget.chatRequest != null) ...[
+                    const SizedBox(height: 10),
+                    LiquidGlassPrimaryButton(
+                      label: 'Add image to chat',
+                      onPressed: _generating
+                          ? null
+                          : () => context.pop(
+                                ChatImageStudioResult(
+                                  _generated!.filePath,
+                                  _generatedPrompt,
+                                ),
+                              ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Row(
                     children: [

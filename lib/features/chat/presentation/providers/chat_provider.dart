@@ -38,6 +38,9 @@ import '../../../../services/tool_calling_service.dart';
 import '../../../../services/tool_permission_store.dart';
 import 'thermal_provider.dart';
 import '../../../../services/inference_error_messages.dart';
+import '../../../../services/nim_response_mode.dart';
+import '../../../../services/nvidia_nim_catalog.dart';
+import 'nim_response_mode_provider.dart';
 
 const Object _chatStateUnset = Object();
 
@@ -560,6 +563,7 @@ class ChatNotifier extends Notifier<ChatState> {
     String text, {
     List<String>? images,
     List<TextFileAttachment>? attachments,
+    bool voiceReply = false,
   }) async {
     if (state.isGenerating) return;
 
@@ -575,7 +579,40 @@ class ChatNotifier extends Notifier<ChatState> {
     final inputForTokens = attachments == null || attachments.isEmpty
         ? text
         : _buildAttachmentContext(text, attachments);
-    await _generateAssistantResponse(nextMessages, userInput: inputForTokens);
+    await _generateAssistantResponse(
+      nextMessages,
+      userInput: inputForTokens,
+      voiceReply: voiceReply,
+    );
+  }
+
+  Future<bool> saveLocalImageToChat({
+    required String prompt,
+    required String imageBase64,
+    required String? expectedSessionId,
+    required List<ChatMessage> expectedMessages,
+  }) async {
+    // Keep the result in the exact chat that opened Image Studio.
+    if (state.isGenerating ||
+        state.currentSessionId != expectedSessionId ||
+        !identical(expectedMessages, state.messages)) {
+      return false;
+    }
+    final now = DateTime.now();
+    state = state.copyWith(
+      messages: [
+        ...state.messages,
+        ChatMessage(role: 'user', content: prompt, timestamp: now),
+        ChatMessage(
+          role: 'assistant',
+          content: 'Image generated offline in Blorple.',
+          timestamp: now.add(const Duration(milliseconds: 1)),
+          images: [imageBase64],
+        ),
+      ],
+    );
+    await _saveSession();
+    return true;
   }
 
   void deleteMessage(ChatMessage message) {
@@ -628,6 +665,7 @@ class ChatNotifier extends Notifier<ChatState> {
   Future<void> _generateAssistantResponse(
     List<ChatMessage> baseMessages, {
     String? userInput,
+    bool voiceReply = false,
   }) async {
     final localState = ref.read(modelManagerProvider);
     final isLocalModel = localState.models.containsKey(state.selectedModel) &&
@@ -747,7 +785,9 @@ class ChatNotifier extends Notifier<ChatState> {
           ChatRequestMessage(
             role: m.role,
             content: _buildMessageContent(m),
-            images: m.images,
+            // Saved local Image Studio results are not attachments approved
+            // for upload to a cloud model on a later text turn.
+            images: m.role == 'user' ? m.images : null,
           ),
         );
       }
@@ -803,12 +843,21 @@ class ChatNotifier extends Notifier<ChatState> {
         }
       }
 
+      final isNimTurn =
+          RemoteProviderConfig.decodeSelection(state.selectedModel)?.providerId ==
+              NvidiaNimCatalog.providerId;
+      final responseMode = isNimTurn
+          ? ref.read(nimResponseModeProvider)
+          : NimResponseMode.balanced;
+      final deepResearch = responseMode.isResearch && !voiceReply;
+      final webSearchForTurn = state.useWebSearch || deepResearch;
+
       // Native grounding: with web search on, a remote model on its own
       // vendor API may search by itself when the person allowed it and has
       // no dedicated search key (Settings › Connectors).
       var webGrounding = false;
       String? groundingRegion;
-      if (state.useWebSearch &&
+      if (state.useWebSearch && !deepResearch &&
           RemoteProviderConfig.decodeSelection(state.selectedModel) != null) {
         try {
           final runtime = await ref.read(searchConfigSourceProvider).load();
@@ -839,22 +888,29 @@ class ChatNotifier extends Notifier<ChatState> {
       final request = ChatRequest(
         modelId: state.selectedModel,
         messages: messages,
-        systemPrompt: resolvedSystemPrompt,
+        systemPrompt: voiceReply
+            ? [
+                if (resolvedSystemPrompt != null) resolvedSystemPrompt,
+                'This reply will be read aloud. Speak naturally and briefly for casual conversation, using the language of the latest user message. For Hindi or Hinglish, prefer clear Devanagari Hindi and preserve essential English terms. Give only the final answer in spoken prose unless the user requests a different format.',
+              ].join('\n\n')
+            : resolvedSystemPrompt,
         temperature: state.temperature,
         topP: state.topP,
         topK: state.topK,
         // Reasoning models often spend several hundred tokens thinking before
         // they answer; the 512 default ended many replies mid-thought.
-        maxTokens: chatReplyMaxTokens,
+        maxTokens: responseMode.outputTokens ?? chatReplyMaxTokens,
         webGrounding: webGrounding,
         groundingRegion: groundingRegion,
         // Reasoning models think only when the request needs it, and within
         // a budget, so they always get to the answer.
-        enableThinking: intent.needsReasoning,
-        thinkingBudgetTokens: chatThinkingBudgetTokens,
+        enableThinking: responseMode != NimResponseMode.low &&
+            (intent.needsReasoning || deepResearch || responseMode.usesReview),
+        thinkingBudgetTokens: responseMode.reasoningTokens ??
+            chatThinkingBudgetTokens,
       );
 
-      final toolsEnabled = state.useTools || state.useWebSearch;
+      final toolsEnabled = state.useTools || webSearchForTurn;
       final storage = ref.read(storageServiceProvider);
       final permissionStore = ToolPermissionStore(storage);
       final strictOffline = NetworkPolicyService().isStrictOfflineMode;
@@ -879,7 +935,7 @@ class ChatNotifier extends Notifier<ChatState> {
       final permittedTools = permissionStore.allowedToolsForTurn(
         personaId: state.activePersonaId,
         toolsEnabled: state.useTools,
-        webSearchEnabled: state.useWebSearch,
+        webSearchEnabled: webSearchForTurn,
         strictOffline: strictOffline,
         dynamicNetworkToolIds: mcpToolIds,
       );
@@ -889,12 +945,15 @@ class ChatNotifier extends Notifier<ChatState> {
       // Connected MCP server tools are also available on non-chitchat turns
       // (always gated by ToolPermissionStore & Strict Offline).
       final hasEnabledSkills = allSkills.any((skill) => skill.isEnabled);
-      final allowedTools = <String>{
+      final allowedTools = deepResearch
+          ? permittedTools.intersection({'web_search', 'fetch_url'})
+          : <String>{
         for (final id in permittedTools)
           if (intent.tools.contains(id) ||
               (state.useWebSearch &&
                   intent.wantsWeb &&
-                  ToolPermissionStore.webSearchToolIds.contains(id)) ||
+                  ToolPermissionStore.webSearchToolIds.contains(id) &&
+                  (id != 'image_search' || intent.tools.contains(id))) ||
               (id == 'load_skill' &&
                   hasEnabledSkills &&
                   !intent.chitChat &&
@@ -904,7 +963,7 @@ class ChatNotifier extends Notifier<ChatState> {
       };
       // A request that clearly needs one tool (a sum, a timer) gets only that
       // tool, and the first step must call it.
-      final forced = intent.forcedTool;
+      final forced = deepResearch ? null : intent.forcedTool;
       final forceTool = forced != null && allowedTools.contains(forced);
       if (forceTool) {
         allowedTools
@@ -935,7 +994,14 @@ class ChatNotifier extends Notifier<ChatState> {
               conversationId: conversationId,
               documentContext: documentContext,
               runtimeContext: runtimeContext,
-              maxSearchCallsPerTurn: searchBudget,
+              maxSearchCallsPerTurn:
+                  deepResearch ? searchBudget.clamp(0, 3) : searchBudget,
+              maxToolRounds: responseMode.toolRounds,
+              nimResearch: deepResearch,
+              nimResearchQuery: deepResearch
+                  ? researchSeed(baseMessages.where((m) => m.role == 'user').lastOrNull?.content)
+                  : null,
+              nimReview: responseMode.usesReview && !voiceReply,
               toolRouterModelId:
                   ref.read(tinyToolRouterServiceProvider).configuredModelId,
               skillIndexEntries: allSkills

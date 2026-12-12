@@ -90,6 +90,7 @@ class NetworkGateway {
     required String trigger,
     required String infoSent,
     Map<String, String>? headers,
+    Set<String>? allowedRedirectHosts,
   }) async {
     var current = uri;
     var currentHeaders = headers == null ? null : Map.of(headers);
@@ -122,6 +123,12 @@ class NetworkGateway {
         throw const NetworkPolicyError(
           'Refused a redirect to a non-HTTPS address.',
         );
+      }
+      if (allowedRedirectHosts != null &&
+          (!allowedRedirectHosts.contains(target.host) ||
+              target.port != 443 ||
+              target.userInfo.isNotEmpty)) {
+        throw const NetworkPolicyError('Refused a redirect beyond the tool scope.');
       }
       if (currentHeaders != null &&
           target.host.toLowerCase() != current.host.toLowerCase()) {

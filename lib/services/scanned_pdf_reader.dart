@@ -65,6 +65,8 @@ class ScannedPdfReader {
   Future<List<String>> readPages(
     String pdfPath, {
     void Function(int done, int total)? onProgress,
+    int? maxPagesOverride,
+    bool requireAllPages = false,
   }) async {
     if (!_isSupported()) {
       throw const OcrError(
@@ -74,7 +76,11 @@ class ScannedPdfReader {
     try {
       final total = await _renderer.pageCount(pdfPath);
       if (total <= 0) throw const OcrError('The PDF has no pages.');
-      final pages = total > maxPages ? maxPages : total;
+      final limit = maxPagesOverride ?? maxPages;
+      if (requireAllPages && total > limit) {
+        throw OcrError('This PDF exceeds the $limit-page OCR limit.');
+      }
+      final pages = total > limit ? limit : total;
       final texts = <String>[];
       for (var page = 0; page < pages; page++) {
         final imagePath =

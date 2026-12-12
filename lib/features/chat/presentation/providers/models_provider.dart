@@ -1,19 +1,17 @@
+import '../../../../core/constants/fork_build_flags.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../code/domain/code_models.dart';
 import '../../../code/providers/code_providers.dart';
 import '../../../code/services/agent_chat_inference_service.dart';
 import '../../../../core/providers.dart';
-import '../../../../core/constants/fork_build_flags.dart';
 import '../../../../services/nvidia_nim_catalog.dart';
 import '../../../../providers/model_manager_provider.dart';
 import '../../../../models/local_model.dart';
-import '../../domain/models/ollama_model.dart';
 import '../../../../services/chatgpt_auth_service.dart';
 import '../../../../services/chatgpt_responses_inference_service.dart';
 import '../../../../services/network_policy_service.dart';
 import '../../../../services/openai_compatible_inference_service.dart';
-import '../../../../services/ollama_service.dart';
 import '../../../../services/remote_provider_registry.dart';
 
 const _defaultModelDiscoveryTimeout = Duration(seconds: 4);
@@ -111,72 +109,28 @@ final chatGptAccountProvider = FutureProvider<ChatGptAccountState>((ref) async {
   }
 });
 
-enum OllamaConnectionPhase { connected, disconnected }
-
-class OllamaConnectionSnapshot {
-  final OllamaConnectionPhase phase;
-  final String endpoint;
-  final List<OllamaModel> models;
-  final String? message;
-
-  const OllamaConnectionSnapshot({
-    required this.phase,
-    required this.endpoint,
-    this.models = const [],
-    this.message,
-  });
-
-  bool get isConnected => phase == OllamaConnectionPhase.connected;
-}
-
-final ollamaConnectionProvider = FutureProvider<OllamaConnectionSnapshot>((
-  ref,
-) async {
-  final ollama = ref.watch(ollamaServiceProvider);
-  final timeout = ref.watch(modelDiscoveryTimeoutProvider);
-  if (!ollamaIntegrationEnabled) {
-    return OllamaConnectionSnapshot(
-      phase: OllamaConnectionPhase.disconnected,
-      endpoint: ollama.baseUrl,
-      message: 'Ollama is not available in this build.',
-    );
-  }
-  final connected = await ollama.checkConnection().timeout(
-        timeout,
-        onTimeout: () => false,
-      );
-  if (!connected) {
-    return OllamaConnectionSnapshot(
-      phase: OllamaConnectionPhase.disconnected,
-      endpoint: ollama.baseUrl,
-      message: 'Ollama is not reachable. Start the host or check the endpoint.',
-    );
-  }
-  try {
-    final models = await ollama.listModels().timeout(timeout);
-    return OllamaConnectionSnapshot(
-      phase: OllamaConnectionPhase.connected,
-      endpoint: ollama.baseUrl,
-      models: models,
-    );
-  } catch (error) {
-    return OllamaConnectionSnapshot(
-      phase: OllamaConnectionPhase.disconnected,
-      endpoint: ollama.baseUrl,
-      message: 'Connected, but the Ollama model list failed: $error',
-    );
-  }
-});
-
-final modelsProvider = FutureProvider<List<OllamaModel>>((ref) async {
-  final connection = await ref.watch(ollamaConnectionProvider.future);
-  if (!connection.isConnected) {
-    throw StateError(connection.message ?? 'Ollama is disconnected.');
-  }
-  return connection.models;
-});
-
 final unifiedModelsProvider = FutureProvider<List<UnifiedModel>>((ref) async {
+  if (nvidiaNimOnly) {
+    final registry = ref.watch(remoteProviderRegistryProvider);
+    final timeout = ref.watch(modelDiscoveryTimeoutProvider);
+    final strictOffline = NetworkPolicyService().isStrictOfflineMode;
+    try {
+      final config =
+          await registry.find(NvidiaNimCatalog.providerId).timeout(timeout);
+      if (config == null ||
+          !NvidiaNimCatalog.isDedicatedProvider(config.id, config.baseUrl)) {
+        return const [];
+      }
+      return _discoverRemoteModels(
+        config,
+        timeout,
+        strictOffline: strictOffline,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
   final localState = ref.watch(modelManagerProvider);
   final List<UnifiedModel> list = [];
 
@@ -214,12 +168,6 @@ final unifiedModelsProvider = FutureProvider<List<UnifiedModel>>((ref) async {
   // Network discovery is best-effort and concurrent so one unreachable
   // endpoint cannot hold the model selector open indefinitely.
   final discoveries = <Future<List<UnifiedModel>>>[
-    if (ollamaIntegrationEnabled)
-      _discoverOllamaModels(
-        ref.watch(ollamaServiceProvider),
-        discoveryTimeout,
-        strictOffline: strictOffline,
-      ),
     for (final config in remoteConfigs)
       _discoverRemoteModels(
         config,
@@ -255,47 +203,6 @@ final unifiedModelsProvider = FutureProvider<List<UnifiedModel>>((ref) async {
 
   return applyStrictOfflineAvailability(list, strictOffline: strictOffline);
 });
-
-Future<List<UnifiedModel>> _discoverOllamaModels(
-  OllamaService ollama,
-  Duration timeout, {
-  required bool strictOffline,
-}) async {
-  try {
-    final connected = await ollama.checkConnection().timeout(
-          timeout,
-          onTimeout: () => false,
-        );
-    if (!connected) return const [];
-    final List<OllamaModel> ollamaModels = await ollama.listModels().timeout(
-          timeout,
-        );
-    final uri = Uri.tryParse(ollama.baseUrl);
-    final isLoopback = uri != null && NetworkPolicyService().isLoopback(uri);
-    final leavesDevice = !isLoopback;
-    return [
-      for (final model in ollamaModels)
-        UnifiedModel(
-          id: model.name,
-          name: model.name,
-          isLocal: false,
-          size: model.size,
-          backend: 'ollama',
-          providerId: 'ollama',
-          providerLabel: isLoopback ? 'Ollama (this device)' : 'Ollama server',
-          engine: 'remote',
-          leavesDevice: leavesDevice,
-          // The Ollama tags response does not declare input capabilities.
-          // Keep image input unavailable until the runtime confirms it.
-          supportsVision: false,
-          availabilityState:
-              strictOffline && leavesDevice ? 'strict_offline' : 'ready',
-        ),
-    ];
-  } catch (_) {
-    return const [];
-  }
-}
 
 Future<List<UnifiedModel>> _discoverRemoteModels(
   RemoteProviderConfig config,

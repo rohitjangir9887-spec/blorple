@@ -1,10 +1,9 @@
-import 'constants/fork_build_flags.dart';
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'constants/fork_build_flags.dart';
 import '../services/error_log_service.dart';
 import '../services/inference_service_factory.dart';
 import '../services/inference_service.dart';
-import '../services/ollama_service.dart';
 import '../services/storage_service.dart';
 import '../services/huggingface_service.dart';
 import '../services/tool_calling_service.dart';
@@ -30,10 +29,10 @@ import '../services/model_download_service.dart';
 import '../services/model_store_service.dart';
 import '../services/network_gateway.dart';
 import '../services/network_policy_service.dart';
+import '../services/nvidia_nim_catalog.dart';
 import '../services/search/search_module.dart';
 import '../features/code/providers/code_providers.dart';
 import '../features/code/services/code_bridge_tools.dart';
-import 'constants/app_constants.dart';
 
 final storageServiceProvider = Provider<StorageService>((ref) {
   throw UnimplementedError('StorageService must be initialized in main.dart');
@@ -122,17 +121,6 @@ final deviceHardwareProfileProvider = FutureProvider<DeviceHardwareProfile>((
   return ref.watch(deviceSpecServiceProvider).getHardwareProfile();
 });
 
-final ollamaServiceProvider = Provider<OllamaService>((ref) {
-  final storage = ref.watch(storageServiceProvider);
-  final savedUrl = storage.getSetting(
-    AppConstants.ollamaBaseUrlKey,
-    defaultValue: AppConstants.defaultOllamaBaseUrl,
-  );
-  return OllamaService(
-    baseUrl: savedUrl is String ? savedUrl : AppConstants.defaultOllamaBaseUrl,
-  );
-});
-
 final errorLogServiceProvider = Provider<ErrorLogService>((ref) {
   throw UnimplementedError('ErrorLogService must be initialized in main.dart');
 });
@@ -152,7 +140,6 @@ final inferenceServiceFactoryProvider = Provider<InferenceServiceFactory>((
   ref,
 ) {
   return InferenceServiceFactory(
-    ollamaService: ref.watch(ollamaServiceProvider),
     errorLogService: ref.watch(errorLogServiceProvider),
     remoteProviderRegistry: ref.watch(remoteProviderRegistryProvider),
     chatGptAuthService: ref.watch(chatGptAuthServiceProvider),
@@ -264,15 +251,16 @@ final openAiServerServiceProvider = Provider<OpenAiServerService>((ref) {
     pipeline: ref.watch(generationPipelineProvider),
     listModels: () async {
       final models = <LLMModel>[];
-      try {
-        models.addAll(await factory.local().listModels());
-      } catch (_) {}
-      if (ollamaIntegrationEnabled) {
+      if (!nvidiaNimOnly) {
         try {
-          models.addAll(await factory.ollama().listModels());
+          models.addAll(await factory.local().listModels());
         } catch (_) {}
       }
       for (final config in await remoteRegistry.load()) {
+        if (nvidiaNimOnly &&
+            !NvidiaNimCatalog.isDedicatedProvider(config.id, config.baseUrl)) {
+          continue;
+        }
         try {
           models.addAll(
             await OpenAiCompatibleInferenceService(config).listModels(),

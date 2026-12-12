@@ -117,14 +117,6 @@ void main() {
           remoteProviderRegistryProvider.overrideWithValue(
             _StubRemoteProviderRegistry(),
           ),
-          ollamaConnectionProvider.overrideWith(
-            (_) async => const OllamaConnectionSnapshot(
-              phase: OllamaConnectionPhase.disconnected,
-              endpoint: 'http://127.0.0.1:11434',
-              models: [],
-              message: 'Offline',
-            ),
-          ),
           chatGptAccountProvider.overrideWith(
             (_) async => const ChatGptAccountState(signedIn: false),
           ),
@@ -184,12 +176,13 @@ void main() {
     expect(find.text('Medium'), findsOneWidget);
     expect(find.text('High'), findsOneWidget);
 
-    // Switch to Not connected tab: ChatGPT, Ollama, and other coding agents appear
+    // Switch to Not connected tab: ChatGPT, NIM, and other coding agents appear
     // with untinted brand PNG logos (never solid-square tinted).
     await tester.tap(find.textContaining('Not connected ('));
     await tester.pumpAndSettle();
     expect(find.text('ChatGPT'), findsOneWidget);
-    expect(find.text('Ollama'), findsOneWidget);
+    expect(find.text('Ollama'), findsNothing);
+    expect(find.text('NVIDIA NIM'), findsOneWidget);
     for (final widget in tester.widgetList<Image>(find.byType(Image))) {
       expect(widget.color, isNull);
     }
@@ -214,14 +207,6 @@ void main() {
           ),
           remoteProviderRegistryProvider.overrideWithValue(
             _StubRemoteProviderRegistry(),
-          ),
-          ollamaConnectionProvider.overrideWith(
-            (_) async => const OllamaConnectionSnapshot(
-              phase: OllamaConnectionPhase.disconnected,
-              endpoint: 'http://127.0.0.1:11434',
-              models: [],
-              message: 'Offline',
-            ),
           ),
           chatGptAccountProvider.overrideWith(
             (_) async => const ChatGptAccountState(signedIn: false),

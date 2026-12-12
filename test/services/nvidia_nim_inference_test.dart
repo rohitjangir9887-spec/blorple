@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:pocketllm_lite/services/inference_service.dart';
+import 'package:pocketllm_lite/services/context_budget_manager.dart';
 import 'package:pocketllm_lite/services/generation_pipeline.dart';
 import 'package:pocketllm_lite/services/tool_calling_service.dart';
 import 'package:pocketllm_lite/services/network_gateway.dart';
@@ -71,12 +72,39 @@ ChatRequest _turn({bool image = false}) => ChatRequest(
         ChatRequestMessage(
           role: 'user',
           content: 'Hello',
-          images: image ? ['aW1hZ2U='] : null,
+          images: image ? ['/9j/AA=='] : null,
         ),
       ],
     );
 
 void main() {
+  test('long text reaches NIM intact after expanding the old app cap', () async {
+    final long = 'Keep every line of this prompt. ' * 1250;
+    final svc = _subject((r) async {
+      final wire = jsonDecode(r.body) as Map;
+      expect((wire['messages'] as List).last['content'], long);
+      return _reply();
+    });
+    expect(svc.nimContextBudget(_cfg.selectionId), greaterThan(8192));
+    final request = ChatRequest(modelId: _cfg.selectionId, messages: [
+      ChatRequestMessage(role: 'user', content: long),
+    ]);
+    expect(await svc.chatStream(request).map((e) => e.text).join(), 'ready');
+  });
+
+  test('oversized NIM prompt fails locally rather than silently truncating', () async {
+    var completions = 0;
+    final svc = _subject((r) async {
+      completions++;
+      return _reply();
+    });
+    final request = ChatRequest(modelId: _cfg.selectionId, messages: [
+      ChatRequestMessage(role: 'user', content: 'यह हिंदी अनुभाग है। ' * 6000),
+    ]);
+    await expectLater(svc.chatStream(request), emitsError(isA<ContextWindowError>()));
+    expect(completions, 0);
+  });
+
   test('public catalog is not treated as all chat, exposes Auto', () async {
     final svc = _subject((_) async => _reply());
     final rows = await svc.listModels();
@@ -85,6 +113,80 @@ void main() {
     expect(rows.first.supportsVision, isTrue);
     expect(rows.any((m) => m.name.contains('embed')), isFalse);
     expect(rows.any((m) => m.name.contains('safety')), isFalse);
+  });
+
+  test('setup verifies actual inference with no chat history', () async {
+    var calls = 0;
+    final svc = _subject((r) async {
+      calls++;
+      final body = jsonDecode(r.body) as Map;
+      expect(body['messages'], [
+        {'role': 'user', 'content': 'Reply with OK only.'},
+      ]);
+      expect(body['max_tokens'], 32);
+      expect(body['chat_template_kwargs'], {'enable_thinking': false});
+      return _reply();
+    });
+    await svc.verifyNimKey();
+    expect(calls, 1);
+  });
+
+  test('public catalog success does not validate a rejected API key', () async {
+    var calls = 0;
+    final svc = _subject((_) async {
+      calls++;
+      return http.Response('server details not for users', 401);
+    });
+    await expectLater(
+      svc.verifyNimKey(),
+      throwsA(
+        isA<RemoteProviderError>().having(
+          (error) => error.message,
+          'message',
+          contains('rejected this API key'),
+        ),
+      ),
+    );
+    expect(calls, 1);
+  });
+
+  test('empty compatible catalog never falls through to another endpoint',
+      () async {
+    final svc = OpenAiCompatibleInferenceService(
+      _cfg,
+      network: NetworkGateway(
+        client: MockClient((r) async {
+          expect(r.url.path, '/v1/models');
+          return http.Response('{"data":[{"id":"nvidia/embed"}]}', 200);
+        }),
+      ),
+    );
+    await expectLater(svc.verifyNimKey(), throwsA(isA<RemoteProviderError>()));
+    await expectLater(
+      svc.chatStream(_turn()),
+      emitsError(isA<RemoteProviderError>()),
+    );
+  });
+
+  test('credentials are never forwarded by a NIM redirect', () async {
+    var calls = 0;
+    final svc = OpenAiCompatibleInferenceService(
+      _cfg,
+      network: NetworkGateway(
+        client: MockClient((r) async {
+          calls++;
+          expect(r.url.host, NvidiaNimCatalog.host);
+          expect(r.followRedirects, isFalse);
+          return http.Response(
+            '',
+            307,
+            headers: {'location': 'https://other.invalid/v1/models'},
+          );
+        }),
+      ),
+    );
+    await expectLater(svc.verifyNimKey(), throwsA(isA<RemoteProviderError>()));
+    expect(calls, 1);
   });
 
   test(
@@ -109,11 +211,43 @@ void main() {
     final svc = _subject((r) async {
       final body = jsonDecode(r.body) as Map;
       models.add(body['model'] as String);
-      expect(r.body, contains('data:image/jpeg;base64,aW1hZ2U='));
+      expect(r.body, contains('data:image/jpeg;base64,/9j/AA=='));
       return models.length < 2 ? http.Response('retry', 503) : _reply();
     });
     await svc.chatStream(_turn(image: true)).drain<void>();
     expect(models, [NvidiaNimCatalog.superVl, NvidiaNimCatalog.nanoOmni]);
+  });
+
+  test('sends ten selected photos in order with the correct MIME types',
+      () async {
+    const parts = ['/9j/AA==', 'iVBORw0KGgo=', 'UklGRgAAAABXRUJQ'];
+    const types = ['image/jpeg', 'image/png', 'image/webp'];
+    final uploads = List.generate(10, (index) => parts[index % parts.length]);
+    var verified = false;
+    final svc = _subject((request) async {
+      final body = jsonDecode(request.body) as Map;
+      final messages = body['messages'] as List;
+      final parts = (messages.last as Map)['content'] as List;
+      final photos = parts.skip(1).toList();
+      expect(photos, hasLength(10));
+      for (var i = 0; i < photos.length; i++) {
+        expect(
+          photos[i]['image_url']['url'],
+          'data:${types[i % types.length]};base64,${uploads[i]}',
+        );
+      }
+      verified = true;
+      return _reply();
+    });
+    final request = ChatRequest(
+      modelId: _cfg.selectionId,
+      messages: [
+        ChatRequestMessage(
+            role: 'user', content: 'Compare these.', images: uploads),
+      ],
+    );
+    await svc.chatStream(request).drain<void>();
+    expect(verified, isTrue);
   });
 
   for (final status in [400, 401, 402, 403]) {
@@ -208,6 +342,52 @@ void main() {
         .map((e) => e.text)
         .join();
     expect(answer, 'Answer only.');
+  });
+
+  test('NIM reuses tool results instead of rerunning the same request',
+      () async {
+    var turns = 0;
+    final svc = _subject((r) async {
+      turns++;
+      final reply = turns == 3
+          ? '42'
+          : '{"tool":"calculator","arguments":{"expression":"6 * 7"}}';
+      if (turns == 3) expect(r.body, contains('already returned'));
+      return http.Response(
+        'data: ${jsonEncode({
+              'choices': [
+                {
+                  'delta': {'content': reply}
+                },
+              ],
+            })}\n\ndata: [DONE]\n\n',
+        200,
+      );
+    });
+    final events = <GenerationToolEvent>[];
+    final pipeline = GenerationPipeline(
+      resolveInference: (_) async => svc,
+      toolService: ToolCallingService(),
+    );
+    final reply = await pipeline
+        .stream(
+          const ChatRequest(
+            modelId: 'remote::nvidia-nim::auto',
+            messages: [
+              ChatRequestMessage(role: 'user', content: 'Calculate 6 * 7')
+            ],
+          ),
+          options: GenerationOptions(
+            enableMemory: false,
+            enableTools: true,
+            allowedTools: const {'calculator'},
+            onToolEvent: (event) async => events.add(event),
+          ),
+        )
+        .map((token) => token.text)
+        .join();
+    expect(reply, '42');
+    expect(events, hasLength(2)); // One call and one result.
   });
 
   test('NIM Auto executes a permitted tool, renders only the final reply',

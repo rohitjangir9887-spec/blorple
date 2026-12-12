@@ -88,6 +88,13 @@ class ContextBudgetManager {
       r'[\u3400-\u4DBF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]',
     ).allMatches(text).length;
     final cjkRatio = cjkCharacters / text.length;
+    final devanagari = RegExp(r'[\u0900-\u097F]').allMatches(text).length;
+    // Count mixed Hindi rather than estimating every script like English.
+    if (devanagari > 0) {
+      return (devanagari / 1.4 +
+              (text.length - devanagari) / (cjkRatio > 0.20 ? 1.7 : 3.8))
+          .ceil();
+    }
     if (cjkRatio > 0.20) {
       return (text.length / 1.7).ceil();
     }

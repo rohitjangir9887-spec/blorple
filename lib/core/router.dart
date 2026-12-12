@@ -123,7 +123,11 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/image-studio',
-        builder: (context, state) => const ImageStudioScreen(),
+        builder: (context, state) => ImageStudioScreen(
+          chatRequest: state.extra is ChatImageStudioRequest
+              ? state.extra as ChatImageStudioRequest
+              : null,
+        ),
       ),
       GoRoute(
         path: '/share',

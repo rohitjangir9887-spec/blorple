@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'offline_voice.dart';
+
 /// What the voice conversation is doing right now.
 enum VoicePhase { idle, listening, thinking, speaking }
 
@@ -43,6 +45,7 @@ class VoiceSession extends ChangeNotifier {
   String _reply = '';
   String? _problem;
   int _generation = 0;
+  bool _disposed = false;
 
   VoicePhase get phase => _phase;
 
@@ -59,44 +62,52 @@ class VoiceSession extends ChangeNotifier {
 
   /// Starts the loop. Does nothing if it is already running.
   Future<void> start() async {
-    if (isActive) return;
+    if (isActive || _disposed) return;
     final run = ++_generation;
     var silent = 0;
     _problem = null;
-    while (run == _generation) {
-      _setPhase(VoicePhase.listening);
-      _heard = '';
-      final words = (await _io.listen((partial) {
+    try {
+      while (run == _generation) {
+        _setPhase(VoicePhase.listening);
+        _heard = '';
+        final words = (await _io.listen((partial) {
+          if (run != _generation) return;
+          _heard = partial;
+          notifyListeners();
+        })).trim();
         if (run != _generation) return;
-        _heard = partial;
-        notifyListeners();
-      }))
-          .trim();
-      if (run != _generation) return;
 
-      if (words.isEmpty) {
-        silent++;
-        if (silent >= maxSilentTurns) break;
-        continue;
+        if (words.isEmpty) {
+          silent++;
+          if (silent >= maxSilentTurns) break;
+          continue;
+        }
+        silent = 0;
+        _heard = words;
+
+        _setPhase(VoicePhase.thinking);
+        final answer = await _io.ask(words);
+        if (run != _generation) return;
+        if (answer == null || answer.trim().isEmpty) {
+          _problem = 'The model did not answer. Try again.';
+          continue;
+        }
+        _problem = null;
+        _reply = answer.trim();
+
+        _setPhase(VoicePhase.speaking);
+        await _io.speak(_reply);
+        if (run != _generation) return;
       }
-      silent = 0;
-      _heard = words;
-
-      _setPhase(VoicePhase.thinking);
-      final answer = await _io.ask(words);
-      if (run != _generation) return;
-      if (answer == null || answer.trim().isEmpty) {
-        _problem = 'The model did not answer. Try again.';
-        continue;
+    } on VoiceSetupException catch (problem) {
+      if (run == _generation) _problem = problem.message;
+    } catch (_) {
+      if (run == _generation) {
+        _problem = 'Voice could not continue. Try again or use text chat.';
       }
-      _problem = null;
-      _reply = answer.trim();
-
-      _setPhase(VoicePhase.speaking);
-      await _io.speak(_reply);
-      if (run != _generation) return;
+    } finally {
+      if (run == _generation) _setPhase(VoicePhase.idle);
     }
-    if (run == _generation) _setPhase(VoicePhase.idle);
   }
 
   /// Cuts off the assistant mid-sentence and listens again.
@@ -114,8 +125,15 @@ class VoiceSession extends ChangeNotifier {
     _setPhase(VoicePhase.idle);
   }
 
+  @override
+  void dispose() {
+    _disposed = true;
+    _generation++;
+    super.dispose();
+  }
+
   void _setPhase(VoicePhase phase) {
-    if (_phase == phase) return;
+    if (_disposed || _phase == phase) return;
     _phase = phase;
     notifyListeners();
   }

@@ -15,6 +15,7 @@ import '../../../../design_system/design_system.dart';
 import '../../../../services/device_spec_service.dart';
 import '../../../../services/gguf_starter_catalog.dart';
 import '../../../../services/model_recommendation_engine.dart';
+import '../../../../services/network_gateway.dart';
 import '../../../../services/remote_provider_registry.dart';
 import '../../../../services/nvidia_nim_catalog.dart';
 import '../../../../services/openai_compatible_inference_service.dart';
@@ -23,14 +24,12 @@ import '../../../code/providers/code_providers.dart';
 import '../../../onboarding/domain/first_model_ranking.dart';
 import '../../../settings/presentation/screens/providers_settings_screen.dart';
 import '../providers/chat_provider.dart';
-import '../providers/connection_status_provider.dart';
 import '../providers/models_provider.dart';
 import '../providers/quick_model_download_provider.dart';
 
 enum _SetupSubPage {
   root,
   onDeviceStarter,
-  ollamaHost,
   openAiServer,
   nvidiaNim,
   cloud,
@@ -70,11 +69,6 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
   List<FirstModelOption>? _starterOptions;
   bool _loadingStarters = false;
 
-  // Ollama host editor
-  late final TextEditingController _ollamaUrlCtrl;
-  String? _ollamaError;
-  bool _savingOllama = false;
-
   // OpenAI-compatible server quick form
   final TextEditingController _oaNameCtrl = TextEditingController(
     text: 'LM Studio',
@@ -93,22 +87,11 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
   @override
   void initState() {
     super.initState();
-    if (widget.startWithNim) _page = _SetupSubPage.nvidiaNim;
-    final storage = ref.read(storageServiceProvider);
-    final rawUrl = storage.getSetting(
-      AppConstants.ollamaBaseUrlKey,
-      defaultValue: AppConstants.defaultOllamaBaseUrl,
-    );
-    _ollamaUrlCtrl = TextEditingController(
-      text: rawUrl is String && rawUrl.trim().isNotEmpty
-          ? rawUrl.trim()
-          : AppConstants.defaultOllamaBaseUrl,
-    );
+    if (widget.startWithNim || nvidiaNimOnly) _page = _SetupSubPage.nvidiaNim;
   }
 
   @override
   void dispose() {
-    _ollamaUrlCtrl.dispose();
     _nimKey.dispose();
     _oaNameCtrl.dispose();
     _oaUrlCtrl.dispose();
@@ -149,37 +132,6 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
     }
   }
 
-  Future<void> _saveOllamaEndpoint() async {
-    final url = _ollamaUrlCtrl.text.trim();
-    final uri = Uri.tryParse(url);
-    if (uri == null ||
-        !(uri.scheme == 'http' || uri.scheme == 'https') ||
-        uri.host.isEmpty) {
-      setState(() => _ollamaError = 'Enter a valid http:// or https:// URL.');
-      return;
-    }
-    setState(() {
-      _savingOllama = true;
-      _ollamaError = null;
-    });
-    await ref
-        .read(storageServiceProvider)
-        .saveSetting(AppConstants.ollamaBaseUrlKey, url);
-    ref.invalidate(ollamaConnectionProvider);
-    ref.invalidate(modelsProvider);
-    ref.invalidate(unifiedModelsProvider);
-    unawaited(ref.read(autoConnectionStatusProvider.notifier).refresh());
-
-    if (!mounted) return;
-    Navigator.of(context).pop();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Ollama endpoint set to $url'),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-  }
-
   Future<void> _saveNvidiaNim() async {
     final key = _nimKey.text.trim();
     if (key.isEmpty || RegExp(r'\s').hasMatch(key)) {
@@ -202,29 +154,30 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
       supportsVision: true,
     );
     try {
-      final models = await OpenAiCompatibleInferenceService(
-        config,
-      ).listModels().timeout(const Duration(seconds: 10));
-      if (!models.any((m) => m.id == config.selectionId)) {
-        throw const FormatException('No compatible NIM chat models found.');
-      }
+      await OpenAiCompatibleInferenceService(config).verifyNimKey();
       await registry.save(config);
       if (!mounted) return;
       ref.invalidate(unifiedModelsProvider);
       ref.read(chatProvider.notifier).setModel(config.selectionId);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('NIM catalog loaded. Send a chat to test your key.'),
+          content: Text('NVIDIA NIM verified. Auto model selected.'),
           behavior: SnackBarBehavior.floating,
         ),
       );
       Navigator.of(context).pop();
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _savingNim = false;
-        _nimError =
-            'Could not load the NIM catalog. Check network and cloud settings.';
+        _nimError = switch (error) {
+          RemoteProviderError() => error.message,
+          NetworkPolicyError() =>
+            'Cloud requests are blocked. Check your connection settings.',
+          TimeoutException() => 'NVIDIA timed out. Please try again.',
+          _ =>
+            'Could not connect to NVIDIA. Check your internet and try again.',
+        };
       });
     }
   }
@@ -299,7 +252,6 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
                     _SetupSubPage.onDeviceStarter => _buildStarterOptions(
                         context,
                       ),
-                    _SetupSubPage.ollamaHost => _buildOllamaForm(context),
                     _SetupSubPage.openAiServer => _buildOpenAiForm(context),
                     _SetupSubPage.nvidiaNim => _buildNvidiaForm(context),
                     _SetupSubPage.cloud => _buildCloudProviders(context),
@@ -319,7 +271,6 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
     final title = switch (_page) {
       _SetupSubPage.root => 'Set up a model',
       _SetupSubPage.onDeviceStarter => 'Download On-Device Model',
-      _SetupSubPage.ollamaHost => 'Connect Local Ollama',
       _SetupSubPage.openAiServer => 'OpenAI-Compatible Server',
       _SetupSubPage.nvidiaNim => 'NVIDIA NIM',
       _SetupSubPage.cloud => 'Cloud providers',
@@ -378,52 +329,47 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
       key: const ValueKey('setup_root'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        LiquidGlassSheetTile(
-          leading: const LiquidGlassIconBadge(icon: LucideIcons.sparkles),
-          title: 'Download On-Device Model',
-          badge: 'llama.cpp',
-          badgeTone: GlassIconTone.tertiary,
-          onTap: _openStarterList,
-        ),
-        if (!ollamaIntegrationEnabled)
+        if (!nvidiaNimOnly)
           LiquidGlassSheetTile(
-            leading: const LiquidGlassIconBadge(icon: LucideIcons.server),
-            title: 'NVIDIA NIM',
-            badge: strictOffline ? 'Offline' : 'Cloud',
-            badgeTone: GlassIconTone.neutral,
-            onTap: () => setState(() => _page = _SetupSubPage.nvidiaNim),
+            leading: const LiquidGlassIconBadge(icon: LucideIcons.sparkles),
+            title: 'Download On-Device Model',
+            badge: 'llama.cpp',
+            badgeTone: GlassIconTone.tertiary,
+            onTap: _openStarterList,
           ),
-        if (ollamaIntegrationEnabled)
+        LiquidGlassSheetTile(
+          leading: const LiquidGlassIconBadge(icon: LucideIcons.server),
+          title: 'NVIDIA NIM',
+          badge: strictOffline ? 'Offline' : 'Cloud',
+          badgeTone: GlassIconTone.neutral,
+          onTap: () => setState(() => _page = _SetupSubPage.nvidiaNim),
+        ),
+        if (!nvidiaNimOnly)
           LiquidGlassSheetTile(
-            leading: const LiquidGlassIconBadge(icon: LucideIcons.server),
-            title: 'Connect Local Ollama',
+            leading: const LiquidGlassIconBadge(icon: LucideIcons.globe),
+            title: 'OpenAI-Compatible Server',
             onTap: () {
-              setState(() => _page = _SetupSubPage.ollamaHost);
+              setState(() => _page = _SetupSubPage.openAiServer);
             },
           ),
-        LiquidGlassSheetTile(
-          leading: const LiquidGlassIconBadge(icon: LucideIcons.globe),
-          title: 'OpenAI-Compatible Server',
-          onTap: () {
-            setState(() => _page = _SetupSubPage.openAiServer);
-          },
-        ),
-        LiquidGlassSheetTile(
-          leading: const LiquidGlassIconBadge(icon: LucideIcons.cloud),
-          title: 'Use cloud providers',
-          badge: strictOffline ? 'Offline' : null,
-          badgeTone: GlassIconTone.neutral,
-          onTap: () => setState(() => _page = _SetupSubPage.cloud),
-        ),
-        LiquidGlassSheetTile(
-          leading: const LiquidGlassIconBadge(icon: LucideIcons.folderOpen),
-          title: 'Import Local .gguf File',
-          onTap: () {
-            final router = GoRouter.of(context);
-            Navigator.of(context).pop();
-            router.push('/settings/local-models');
-          },
-        ),
+        if (!nvidiaNimOnly)
+          LiquidGlassSheetTile(
+            leading: const LiquidGlassIconBadge(icon: LucideIcons.cloud),
+            title: 'Use cloud providers',
+            badge: strictOffline ? 'Offline' : null,
+            badgeTone: GlassIconTone.neutral,
+            onTap: () => setState(() => _page = _SetupSubPage.cloud),
+          ),
+        if (!nvidiaNimOnly)
+          LiquidGlassSheetTile(
+            leading: const LiquidGlassIconBadge(icon: LucideIcons.folderOpen),
+            title: 'Import Local .gguf File',
+            onTap: () {
+              final router = GoRouter.of(context);
+              Navigator.of(context).pop();
+              router.push('/settings/local-models');
+            },
+          ),
       ],
     );
   }
@@ -615,68 +561,6 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
     );
   }
 
-  Widget _buildOllamaForm(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-
-    return Column(
-      key: const ValueKey('setup_ollama'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2),
-          child: Text(
-            'Point Blorple at Ollama running in Termux (127.0.0.1:11434) or on your local Wi-Fi desktop.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              height: 1.4,
-              color: colors.onSurfaceVariant,
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _ollamaUrlCtrl,
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          style: TextStyle(
-            fontFamily: 'monospace',
-            fontSize: 13.2,
-            color: colors.onSurface,
-          ),
-          decoration: _glassFieldDecoration(
-            context,
-            label: 'Ollama Host URL',
-            hint: 'http://127.0.0.1:11434',
-            errorText: _ollamaError,
-          ),
-        ),
-        const SizedBox(height: 14),
-        Row(
-          children: [
-            Expanded(
-              child: LiquidGlassPrimaryButton(
-                label: 'Network Settings',
-                secondary: true,
-                onPressed: () {
-                  final router = GoRouter.of(context);
-                  Navigator.of(context).pop();
-                  router.push('/settings/privacy-network');
-                },
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: LiquidGlassPrimaryButton(
-                label: _savingOllama ? 'Saving...' : 'Save & Connect',
-                onPressed: _savingOllama ? null : _saveOllamaEndpoint,
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
   Widget _buildNvidiaForm(BuildContext context) {
     final theme = Theme.of(context);
     return Column(
@@ -685,7 +569,7 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
       children: [
         Text(
           'Chat and attached images are sent to NVIDIA when you use this provider. '
-          'The available chat models will load automatically.',
+          'Setup sends one short test prompt to check access before saving.',
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 12),
@@ -712,7 +596,7 @@ class _ModelSetupSheetState extends ConsumerState<ModelSetupSheet> {
         ],
         const SizedBox(height: 14),
         LiquidGlassPrimaryButton(
-          label: _savingNim ? 'Loading models…' : 'Save & load models',
+          label: _savingNim ? 'Testing NVIDIA…' : 'Test & save key',
           onPressed: _savingNim ? null : _saveNvidiaNim,
         ),
       ],

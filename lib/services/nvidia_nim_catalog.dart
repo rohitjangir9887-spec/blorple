@@ -1,3 +1,5 @@
+import 'local_utility_tools.dart';
+
 /// NVIDIA hosted chat catalog. Entries without a documented chat endpoint
 /// must never be sent to /chat/completions merely because /models lists them.
 class NvidiaNimCatalog {
@@ -14,7 +16,9 @@ class NvidiaNimCatalog {
   // Limit new cloud-powered tool execution to existing read-only endpoints.
   static const readOnlyTools = {
     'calculator',
+    ...LocalUtilityTools.ids,
     'web_search',
+    'image_search',
     'fetch_url',
     'wikipedia_search',
     'arxiv_search',
@@ -60,6 +64,20 @@ class NvidiaNimCatalog {
     'z-ai/glm-5.3-flash',
   };
 
+  /// An app-side conservative request budget, not hosted quota or model limit.
+  /// NVIDIA documents larger windows for the known Auto candidates.
+  /// https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b
+  /// https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b
+  static const defaultContextBudget = 8192;
+  static const longContextBudget = 32768;
+
+  static int contextBudgetFor(String model) {
+    return const {auto, lightning, ultra, superVl, nanoOmni, step}
+            .contains(model)
+        ? longContextBudget
+        : defaultContextBudget;
+  }
+
   static bool isHosted(Uri? url) =>
       url != null &&
       url.scheme == 'https' &&
@@ -69,6 +87,9 @@ class NvidiaNimCatalog {
       !url.hasQuery &&
       !url.hasFragment &&
       {'', '/', '/v1', '/v1/'}.contains(url.path);
+
+  static bool isDedicatedProvider(String id, String baseUrl) =>
+      id == providerId && isHosted(Uri.tryParse(baseUrl));
 
   static bool isChat(Map<dynamic, dynamic> model) {
     final id = model['id'];

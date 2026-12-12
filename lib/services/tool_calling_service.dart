@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'commons_image_search.dart';
 import '../core/build_config.dart';
 import 'inference_service.dart' show ToolSchema;
 import 'intent_action_service.dart';
 import 'json_schema_validator.dart';
 import 'local_app_connector_service.dart';
+import 'local_utility_tools.dart';
 import 'natural_date_parser.dart';
 import 'network_gateway.dart';
 import 'network_policy_service.dart';
@@ -282,7 +284,84 @@ class ToolCallingService {
     );
   }
 
+  void _registerLocalUtilityTools() {
+    const number = {
+      'type': 'number',
+      'minimum': -LocalUtilityTools.maxAbsoluteValue,
+      'maximum': LocalUtilityTools.maxAbsoluteValue,
+    };
+    const date = {'type': 'string', 'minLength': 10, 'maxLength': 10};
+    final unit = {'type': 'string', 'enum': LocalUtilityTools.unitIds};
+    void add(
+      String name,
+      String description,
+      Map<String, dynamic> arguments,
+      String Function(Map<String, dynamic>) run,
+    ) {
+      registerTool(ToolDefinition(
+        name: name,
+        description: description,
+        parameters: {
+          'type': 'object',
+          'properties': arguments,
+          'required': arguments.keys.toList(growable: false),
+          'additionalProperties': false,
+        },
+        handler: (args) async => run(args),
+      ));
+    }
+
+    add(
+      'date_difference',
+      'Compute signed calendar days between two YYYY-MM-DD dates. '
+          'The start day is not included.',
+      {'start': date, 'end': date},
+      (a) => 'Days (end minus start): ${LocalUtilityTools.dateDifference(
+        a['start'] as String,
+        a['end'] as String,
+      )}',
+    );
+    add(
+      'unit_convert',
+      'Convert between supported units of length, mass, area, volume, '
+          'duration, or temperature. Use the exact unit symbols in the schema.',
+      {'value': number, 'from': unit, 'to': unit},
+      (a) => '${LocalUtilityTools.unitConvert(
+        a['value'] as num,
+        a['from'] as String,
+        a['to'] as String,
+      )} ${a['to']}',
+    );
+    add(
+      'word_count',
+      'Count words and number groups in supplied plain text, including Hindi.',
+      {
+        'text': {'type': 'string', 'maxLength': LocalUtilityTools.maxTextLength}
+      },
+      (a) => 'Word count: ${LocalUtilityTools.wordCount(a['text'] as String)}',
+    );
+    add(
+      'json_format',
+      'Validate and pretty-print the supplied JSON. Do not execute it.',
+      {
+        'json': {'type': 'string', 'maxLength': LocalUtilityTools.maxJsonLength}
+      },
+      (a) => LocalUtilityTools.formatJson(a['json'] as String),
+    );
+    add(
+      'percentage_change',
+      'Calculate percent increase or decrease from a positive baseline to a '
+          'new value, not a percentage of a single number.',
+      {'baseline': number, 'current': number},
+      (a) => '${LocalUtilityTools.percentageChange(
+        a['baseline'] as num,
+        a['current'] as num,
+      )}%',
+    );
+  }
+
   void _registerDefaultTools() {
+    _registerLocalUtilityTools();
     // 1. Calculator Tool
     registerTool(
       ToolDefinition(
@@ -573,6 +652,37 @@ class ToolCallingService {
   };
 
   void _registerSearchTools() {
+    registerTool(
+      ToolDefinition(
+        name: 'image_search',
+        description: 'Find real Wikimedia Commons image thumbnails and '
+            'license/source links. Use only when the user asks to see real '
+            'photos, not to generate a new image. Results are shown in chat.',
+        parameters: const {
+          'type': 'object',
+          'properties': {
+            'query': {'type': 'string', 'minLength': 1, 'maxLength': 160},
+          },
+          'required': ['query'],
+          'additionalProperties': false,
+        },
+        requiresNetwork: true,
+        requiresConfirmation: true,
+        riskLevel: ToolRiskLevel.medium,
+        networkScope: 'commons-image-search-query',
+        networkHost: CommonsImageSearch.host,
+        dataSent: 'Search query text and subsequent public thumbnail URLs',
+        handler: (args) async {
+          final results = await CommonsImageSearch(
+            _network,
+          ).search(args['query'] as String);
+          return jsonEncode({
+            'source': 'Wikimedia Commons, not Google Images',
+            'images': results.map((result) => result.toJson()).toList(),
+          });
+        },
+      ),
+    );
     // The query text leaves the device and may be steered by untrusted
     // document content, so every call is shown to the user first.
     registerTool(

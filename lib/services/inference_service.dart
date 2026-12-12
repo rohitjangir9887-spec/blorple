@@ -50,14 +50,6 @@ class ChatRequestMessage {
     this.images,
     this.audioPaths,
   });
-
-  Map<String, dynamic> toOllamaJson() {
-    return {
-      'role': role,
-      'content': content,
-      if (images != null && images!.isNotEmpty) 'images': images,
-    };
-  }
 }
 
 /// A tool the model may call, described by a JSON schema. Runtimes that

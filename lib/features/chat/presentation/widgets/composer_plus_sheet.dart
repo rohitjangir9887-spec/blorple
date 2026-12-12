@@ -27,10 +27,14 @@ class PlusSheetPersona extends PlusSheetResult {
 enum PlusAction {
   image,
   file,
+  findPhotos,
+  generateImage,
+  writingStyle,
   template,
   enhance,
   webSearch,
   chooseWebSearch,
+  googleSearch,
   tools,
   connectMcp,
   quickDecision,
@@ -222,6 +226,37 @@ class _PlusSheet extends StatelessWidget {
                 ),
               ),
             ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: _ActionTile(
+                  icon: AppIcons.globe,
+                  label: 'Find photos',
+                  enabled: !isGenerating,
+                  onTap: () => _pick(context, PlusAction.findPhotos),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ActionTile(
+                  icon: AppIcons.photo,
+                  label: 'Create image',
+                  enabled: !isGenerating,
+                  onTap: () => _pick(context, PlusAction.generateImage),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ActionTile(
+                  icon: AppIcons.enhance,
+                  label: 'Writing style',
+                  enabled: !isGenerating,
+                  onTap: () => _pick(context, PlusAction.writingStyle),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 12),
           _WebSearchRow(
             icon: AppIcons.globe,
@@ -261,7 +296,14 @@ class _PlusSheet extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              const Expanded(child: SizedBox.shrink()),
+              Expanded(
+                child: _ActionTile(
+                  icon: AppIcons.globe,
+                  label: 'Google',
+                  enabled: !isGenerating,
+                  onTap: () => _pick(context, PlusAction.googleSearch),
+                ),
+              ),
               const SizedBox(width: 8),
               const Expanded(child: SizedBox.shrink()),
             ],

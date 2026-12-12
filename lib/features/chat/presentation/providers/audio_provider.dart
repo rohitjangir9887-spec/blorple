@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:just_audio/just_audio.dart';
@@ -11,6 +12,7 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'package:waveform_flutter/waveform_flutter.dart';
 
 import '../../../../services/neural_tts_service.dart';
+import '../../../voice/offline_voice.dart';
 
 class TtsNotifier extends Notifier<String?> {
   final FlutterTts _flutterTts = FlutterTts();
@@ -18,6 +20,7 @@ class TtsNotifier extends Notifier<String?> {
   StreamSubscription<PlayerState>? _playerSub;
   Future<void>? _initFuture;
   bool _usingNeuralVoice = false;
+  int _playbackGeneration = 0;
 
   /// Whether the most recent utterance played through a local neural TTS model
   /// (`llamadart` TextToSpeechEngine) rather than system `flutter_tts`.
@@ -47,15 +50,15 @@ class TtsNotifier extends Notifier<String?> {
       await _flutterTts.setPitch(1.0);
 
       _flutterTts.setCompletionHandler(() {
-        state = null;
+        if (state?.startsWith('offline-voice-') != true) state = null;
       });
 
       _flutterTts.setCancelHandler(() {
-        state = null;
+        if (state?.startsWith('offline-voice-') != true) state = null;
       });
 
       _flutterTts.setErrorHandler((msg) {
-        state = null;
+        if (state?.startsWith('offline-voice-') != true) state = null;
       });
     } catch (e) {
       debugPrint('Error initializing TTS: $e');
@@ -71,8 +74,10 @@ class TtsNotifier extends Notifier<String?> {
 
       final tmpDir = await getTemporaryDirectory();
       final wavFile = File(
-        p.join(tmpDir.path,
-            'neural_tts_${DateTime.now().millisecondsSinceEpoch}.wav'),
+        p.join(
+          tmpDir.path,
+          'neural_tts_${DateTime.now().millisecondsSinceEpoch}.wav',
+        ),
       );
       await wavFile.writeAsBytes(output.wavBytes, flush: true);
 
@@ -116,17 +121,77 @@ class TtsNotifier extends Notifier<String?> {
     _usingNeuralVoice = false;
     await _ensureInitialized();
     if (state != messageId) return;
-    await _flutterTts.speak(cleanText);
+    await _flutterTts.awaitSpeakCompletion(false);
+    await _flutterTts.setLanguage('en-US');
+    if (state == messageId) await _flutterTts.speak(cleanText);
+  }
+
+  /// Voice calls require an installed offline voice; they never use cloud TTS.
+  Future<void> speakOffline(String text, {required bool hindi}) async {
+    final clean = spokenAnswer(text);
+    if (clean.isEmpty) return;
+    final generation = _playbackGeneration + 1;
+    await stop();
+    await _ensureInitialized();
+    if (_playbackGeneration != generation) return;
+    final id = 'offline-voice-${DateTime.now().microsecondsSinceEpoch}';
+    state = id;
+    _usingNeuralVoice = false;
+    try {
+      final voice = selectOfflineVoice(
+        await _flutterTts.getVoices,
+        hindi: hindi,
+      );
+      if (state != id) return;
+      if (voice == null) {
+        throw VoiceSetupException(
+          hindi
+              ? 'ऑफ़लाइन हिंदी आवाज़ नहीं मिली। Android Text-to-speech settings में हिंदी वॉइस डाउनलोड करो।'
+              : 'No offline English voice installed. Download one in Android Text-to-speech settings.',
+        );
+      }
+      if (await _flutterTts.setVoice(voice) != 1) {
+        throw const VoiceSetupException(
+          'Could not select the offline voice. Check Android Text-to-speech settings.',
+        );
+      }
+      if (state != id) return;
+      await _flutterTts.awaitSpeakCompletion(true);
+      if (state != id) return;
+      for (final part in offlineSpeechChunks(clean)) {
+        if (state != id) return;
+        final result = await _flutterTts
+            .speak(part)
+            .timeout(
+              const Duration(minutes: 3),
+              onTimeout: () async {
+                await _flutterTts.stop();
+                return 0;
+              },
+            );
+        if (result != 1 && state == id) {
+          throw const VoiceSetupException(
+            'Offline playback did not start. Check the installed voice pack.',
+          );
+        }
+      }
+    } finally {
+      if (state == id) {
+        state = null;
+        await _flutterTts.awaitSpeakCompletion(false);
+      }
+    }
   }
 
   Future<void> stop() async {
+    _playbackGeneration++;
+    state = null;
     try {
       await _flutterTts.stop();
     } catch (_) {}
     try {
       await _neuralPlayer?.stop();
     } catch (_) {}
-    state = null;
   }
 }
 
@@ -137,12 +202,14 @@ class SttState {
   final String lastWords;
   final bool isAvailable;
   final Stream<Amplitude>? amplitudeStream;
+  final String? error;
 
   SttState({
     this.isListening = false,
     this.lastWords = '',
     this.isAvailable = false,
     this.amplitudeStream,
+    this.error,
   });
 
   SttState copyWith({
@@ -150,12 +217,15 @@ class SttState {
     String? lastWords,
     bool? isAvailable,
     Stream<Amplitude>? amplitudeStream,
+    String? error,
+    bool clearError = false,
   }) {
     return SttState(
       isListening: isListening ?? this.isListening,
       lastWords: lastWords ?? this.lastWords,
       isAvailable: isAvailable ?? this.isAvailable,
       amplitudeStream: amplitudeStream ?? this.amplitudeStream,
+      error: clearError ? null : error ?? this.error,
     );
   }
 }
@@ -176,7 +246,7 @@ class SttNotifier extends Notifier<SttState> {
     try {
       bool available = await _speechToText.initialize(
         onError: (val) {
-          state = state.copyWith(isListening: false);
+          state = state.copyWith(isListening: false, error: val.errorMsg);
           _amplitudeController?.close();
           _amplitudeController = null;
         },
@@ -194,36 +264,76 @@ class SttNotifier extends Notifier<SttState> {
     }
   }
 
-  Future<void> startListening(void Function(String) onResult) async {
+  Future<void> startListening(
+    void Function(String) onResult, {
+    bool offlineVoice = false,
+    String? localeId,
+    VoidCallback? onFinal,
+    bool Function()? allowStart,
+  }) async {
     if (state.isListening) return;
 
+    if (offlineVoice) {
+      const channel = MethodChannel('pocketllm_lite/offline_voice');
+      final available = await channel.invokeMethod<bool>('recognizerAvailable');
+      if (available != true) {
+        throw const VoiceSetupException(
+          'ऑफ़लाइन स्पीच पहचान नहीं मिली। Android में offline speech recognition और भाषा पैक सेट करो, या टेक्स्ट चैट इस्तेमाल करो।',
+        );
+      }
+    }
+
+    if (allowStart?.call() == false) return;
     if (!state.isAvailable) {
       await _initSpeech();
-      if (!state.isAvailable) return;
+      if (!state.isAvailable) {
+        if (offlineVoice) {
+          throw const VoiceSetupException(
+            'माइक की अनुमति नहीं मिली या स्पीच पहचान उपलब्ध नहीं है। Android settings में जाँचो।',
+          );
+        }
+        return;
+      }
     }
 
     await _amplitudeController?.close();
+    if (allowStart?.call() == false) return;
     _amplitudeController = StreamController<Amplitude>.broadcast();
 
     state = state.copyWith(
       isListening: true,
       lastWords: '',
+      clearError: true,
       amplitudeStream: _amplitudeController!.stream,
     );
 
-    await _speechToText.listen(
-      onResult: (result) {
-        state = state.copyWith(lastWords: result.recognizedWords);
-        onResult(result.recognizedWords);
-      },
-      onSoundLevelChange: (level) {
-        // level is typically in dB, normalize it for waveform_flutter
-        // SpeechToText sound levels are often 0-10 or -10 to 10 depending on platform
-        // We'll normalize to 0-100 range
-        final normalized = ((level + 2) * 20).clamp(0.0, 100.0);
-        _amplitudeController?.add(Amplitude(current: normalized, max: 100));
-      },
-    );
+    try {
+      await _speechToText.listen(
+        localeId: localeId,
+        listenOptions: offlineVoice
+            ? SpeechListenOptions(
+                onDevice: true,
+                partialResults: true,
+                cancelOnError: true,
+              )
+            : null,
+        onResult: (result) {
+          state = state.copyWith(lastWords: result.recognizedWords);
+          onResult(result.recognizedWords);
+          if (result.finalResult) onFinal?.call();
+        },
+        onSoundLevelChange: (level) {
+          // level is typically in dB, normalize it for waveform_flutter
+          // SpeechToText sound levels are often 0-10 or -10 to 10 depending on platform
+          // We'll normalize to 0-100 range
+          final normalized = ((level + 2) * 20).clamp(0.0, 100.0);
+          _amplitudeController?.add(Amplitude(current: normalized, max: 100));
+        },
+      );
+    } catch (_) {
+      await stopListening();
+      rethrow;
+    }
   }
 
   Future<void> stopListening() async {

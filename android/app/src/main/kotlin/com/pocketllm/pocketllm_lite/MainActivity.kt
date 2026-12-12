@@ -13,6 +13,7 @@ import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
 import android.provider.MediaStore
+import android.speech.SpeechRecognizer
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.FileProvider
 import java.io.File
@@ -68,6 +69,17 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pocketllm_lite/offline_voice")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "recognizerAvailable") {
+                    val available = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+                    result.success(available)
+                } else {
+                    result.notImplemented()
+                }
+            }
+
         shareHandler.purgeOld()
         // A share that launched the app is parsed once and handed to Dart on
         // request, so URI read permission is used while it is still valid.
@@ -411,6 +423,18 @@ class MainActivity : FlutterFragmentActivity() {
             }.start()
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, pdfChannel).setMethodCallHandler { call, result ->
+            if (call.method == "exportChatAnswer") {
+                val text = call.argument<String>("text").orEmpty()
+                Thread {
+                    try {
+                        val exported = ChatPdfExporter(cacheDir).export(text)
+                        runOnUiThread { result.success(exported) }
+                    } catch (e: Exception) {
+                        runOnUiThread { result.error("CHAT_PDF_EXPORT_ERROR", e.localizedMessage, null) }
+                    }
+                }.start()
+                return@setMethodCallHandler
+            }
             val path = call.argument<String>("path")
             if (path.isNullOrBlank()) {
                 result.error("PDF_INPUT_ERROR", "A PDF path is required", null)

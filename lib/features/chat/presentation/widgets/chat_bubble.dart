@@ -6,6 +6,9 @@ import '../../../../core/widgets/attachment_tiles.dart';
 import '../../../../core/widgets/glass_message_bubble.dart';
 import '../../../../core/widgets/liquid_glass_chat/user_message_focus_overlay.dart';
 import 'citation_chips.dart';
+import '../../../../services/commons_image_search.dart';
+import 'commons_image_cards.dart';
+import 'chat_additions.dart';
 import '../../../../design_system/design_system.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -306,6 +309,14 @@ class _ChatBubbleState extends ConsumerState<ChatBubble> {
         ? widget.streamingToolCalls
         : message.decodedToolCalls;
     final hasToolCalls = toolCalls.isNotEmpty;
+    final imageLookups = toolCalls
+        .where(
+          (call) =>
+              call.toolName == 'image_search' &&
+              call.status == ToolCallStatus.success &&
+              call.rawOutput != null,
+        )
+        .take(2);
 
     // Show loading indicator only when content, thinking, and tool calls are all empty.
     if (!isUser && message.content.isEmpty && !hasThinking && !hasToolCalls) {
@@ -824,6 +835,26 @@ class _ChatBubbleState extends ConsumerState<ChatBubble> {
                         );
                       },
                     ),
+                  if (_decodedImages case final images? when images.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: _SentImages(
+                        images: images,
+                        onOpen: _showImageViewer,
+                      ),
+                    ),
+                  for (final lookup in imageLookups)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: CommonsImageCards(
+                        images: CommonsImageSearch.decodeToolOutput(
+                          lookup.rawOutput,
+                        ),
+                        query: lookup.arguments['query'] is String
+                            ? lookup.arguments['query'] as String
+                            : '',
+                      ),
+                    ),
                   if (citedDoc == null &&
                       (citations.isNotEmpty || message.hasNoRetrievedSources))
                     Padding(
@@ -871,15 +902,69 @@ class _ChatBubbleState extends ConsumerState<ChatBubble> {
                             },
                           ),
                           const SizedBox(width: 4),
-                          _AssistantInlineAction(
-                            icon: LucideIcons.share2,
-                            tooltip: 'Share',
-                            color: textColor,
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              SharePlus.instance.share(
-                                ShareParams(text: message.content),
-                              );
+                          PopupMenuButton<String>(
+                            tooltip: 'Share or continue',
+                            padding: EdgeInsets.zero,
+                            style: IconButton.styleFrom(
+                              minimumSize: const Size(28, 28),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: EdgeInsets.zero,
+                            ),
+                            iconSize: 16,
+                            icon: Icon(
+                              LucideIcons.share2,
+                              color: textColor.withValues(alpha: 0.55),
+                            ),
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: 'text',
+                                child: Text('Share text'),
+                              ),
+                              if (!kIsWeb &&
+                                  defaultTargetPlatform ==
+                                      TargetPlatform.android)
+                                const PopupMenuItem(
+                                  value: 'pdf',
+                                  child: Text('Create PDF'),
+                                ),
+                              if (widget.starSessionId == null &&
+                                  !_isLocalImage(message) &&
+                                  ref.read(chatProvider).messages.lastOrNull ==
+                                      message)
+                                const PopupMenuItem(
+                                  value: 'continue',
+                                  child: Text('Continue answer'),
+                                ),
+                            ],
+                            onSelected: (action) async {
+                              try {
+                                switch (action) {
+                                  case 'text':
+                                    await SharePlus.instance.share(
+                                      ShareParams(text: message.content),
+                                    );
+                                  case 'pdf':
+                                    await ChatAnswerPdf.share(message.content);
+                                  case 'continue':
+                                    final chat = ref.read(chatProvider);
+                                    if (!chat.isGenerating &&
+                                        chat.messages.lastOrNull == message) {
+                                      await ref
+                                          .read(chatProvider.notifier)
+                                          .sendMessage(
+                                            'Continue your previous answer from where you stopped. '
+                                            'Keep its language and style. Do not repeat what you already said.',
+                                          );
+                                    }
+                                }
+                              } catch (error) {
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Could not complete: $error'),
+                                  ),
+                                );
+                              }
                             },
                           ),
                           const SizedBox(width: 4),
@@ -969,6 +1054,8 @@ class _ChatBubbleState extends ConsumerState<ChatBubble> {
       },
     );
   }
+
+  bool _isLocalImage(ChatMessage message) => message.images?.isNotEmpty == true;
 
   void _showUserFocusOverlay(
     BuildContext context,

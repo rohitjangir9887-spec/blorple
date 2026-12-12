@@ -6,8 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:pocketllm_lite/core/constants/app_constants.dart';
 import 'package:pocketllm_lite/core/providers.dart';
 import 'package:pocketllm_lite/features/chat/presentation/providers/models_provider.dart';
@@ -16,7 +14,6 @@ import 'package:pocketllm_lite/l10n/app_localizations.dart';
 import 'package:pocketllm_lite/providers/model_manager_provider.dart';
 import 'package:pocketllm_lite/services/chatgpt_auth_service.dart';
 import 'package:pocketllm_lite/services/network_policy_service.dart';
-import 'package:pocketllm_lite/services/ollama_service.dart';
 import 'package:pocketllm_lite/services/remote_provider_registry.dart';
 import 'package:pocketllm_lite/services/storage_service.dart';
 
@@ -92,9 +89,7 @@ void main() {
       } catch (_) {}
     });
 
-    test(
-        'marks remote provider strict_offline while loopback Ollama stays ready',
-        () async {
+    test('marks a configured cloud provider strict_offline', () async {
       const remoteConfig = RemoteProviderConfig(
         id: 'openai-1',
         name: 'OpenAI',
@@ -105,25 +100,6 @@ void main() {
         'remote_provider_configs_v1': jsonEncode([remoteConfig.toJson()]),
       });
 
-      final loopbackClient = MockClient((request) async {
-        if (request.url.path == '/api/tags') {
-          return http.Response(
-            jsonEncode({
-              'models': [
-                {
-                  'name': 'qwen2.5:1.5b',
-                  'size': 900000000,
-                  'digest': 'abc',
-                  'modified_at': '2026-12-01T00:00:00Z',
-                },
-              ],
-            }),
-            200,
-          );
-        }
-        return http.Response('not found', 404);
-      });
-
       final container = ProviderContainer(
         overrides: [
           storageServiceProvider.overrideWithValue(storage),
@@ -134,12 +110,6 @@ void main() {
           modelDiscoveryTimeoutProvider.overrideWithValue(
             const Duration(seconds: 2),
           ),
-          ollamaServiceProvider.overrideWithValue(
-            OllamaService(
-              baseUrl: 'http://127.0.0.1:11434',
-              client: loopbackClient,
-            ),
-          ),
           remoteProviderRegistryProvider.overrideWithValue(
             const RemoteProviderRegistry(),
           ),
@@ -149,67 +119,10 @@ void main() {
 
       await container.read(chatGptAccountProvider.future);
       final models = await container.read(unifiedModelsProvider.future);
-      final ollamaModel = models.firstWhere((m) => m.id == 'qwen2.5:1.5b');
-      expect(ollamaModel.leavesDevice, isFalse);
-      expect(ollamaModel.availabilityState, 'ready');
-
       final remoteModel =
           models.firstWhere((m) => m.id == remoteConfig.selectionId);
       expect(remoteModel.leavesDevice, isTrue);
       expect(remoteModel.availabilityState, 'strict_offline');
-    });
-
-    test('marks non-loopback Ollama server models strict_offline when enabled',
-        () async {
-      FlutterSecureStorage.setMockInitialValues(const {});
-      final remoteOllamaClient = MockClient((request) async {
-        if (request.url.path == '/api/tags') {
-          return http.Response(
-            jsonEncode({
-              'models': [
-                {
-                  'name': 'llama3.2:3b',
-                  'size': 2000000000,
-                  'digest': 'def',
-                  'modified_at': '2026-12-01T00:00:00Z',
-                },
-              ],
-            }),
-            200,
-          );
-        }
-        return http.Response('not found', 404);
-      });
-
-      final container = ProviderContainer(
-        overrides: [
-          storageServiceProvider.overrideWithValue(storage),
-          modelManagerProvider.overrideWith(_StubModelManagerNotifier.new),
-          chatGptAccountProvider.overrideWith(
-            (ref) async => const ChatGptAccountState(),
-          ),
-          modelDiscoveryTimeoutProvider.overrideWithValue(
-            const Duration(seconds: 2),
-          ),
-          ollamaServiceProvider.overrideWithValue(
-            OllamaService(
-              baseUrl: 'http://192.168.1.50:11434',
-              client: remoteOllamaClient,
-              networkPolicy: NetworkPolicyService.test(),
-            ),
-          ),
-          remoteProviderRegistryProvider.overrideWithValue(
-            const RemoteProviderRegistry(),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
-
-      await container.read(chatGptAccountProvider.future);
-      final models = await container.read(unifiedModelsProvider.future);
-      final remoteOllama = models.firstWhere((m) => m.id == 'llama3.2:3b');
-      expect(remoteOllama.leavesDevice, isTrue);
-      expect(remoteOllama.availabilityState, 'strict_offline');
     });
   });
 

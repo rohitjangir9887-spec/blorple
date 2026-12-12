@@ -98,6 +98,52 @@ class ToolCatalog {
       defaultEnabled: true,
     ),
     ToolCatalogEntry(
+      id: 'date_difference',
+      title: 'Date Difference',
+      description: 'Calculate calendar days between two dates.',
+      category: ToolCategory.productivityAndKnowledge,
+      networkBadge: ToolNetworkBadge.offline,
+      defaultPolicy: ToolExecutionPolicy.autoRun,
+      defaultEnabled: true,
+    ),
+    ToolCatalogEntry(
+      id: 'unit_convert',
+      title: 'Unit Converter',
+      description:
+          'Convert length, area, mass, volume, duration and temperature.',
+      category: ToolCategory.productivityAndKnowledge,
+      networkBadge: ToolNetworkBadge.offline,
+      defaultPolicy: ToolExecutionPolicy.autoRun,
+      defaultEnabled: true,
+    ),
+    ToolCatalogEntry(
+      id: 'word_count',
+      title: 'Word Count',
+      description: 'Count words in supplied text, including Hindi.',
+      category: ToolCategory.productivityAndKnowledge,
+      networkBadge: ToolNetworkBadge.offline,
+      defaultPolicy: ToolExecutionPolicy.autoRun,
+      defaultEnabled: true,
+    ),
+    ToolCatalogEntry(
+      id: 'json_format',
+      title: 'JSON Formatter',
+      description: 'Validate and format JSON without executing it.',
+      category: ToolCategory.productivityAndKnowledge,
+      networkBadge: ToolNetworkBadge.offline,
+      defaultPolicy: ToolExecutionPolicy.autoRun,
+      defaultEnabled: true,
+    ),
+    ToolCatalogEntry(
+      id: 'percentage_change',
+      title: 'Percentage Change',
+      description: 'Calculate change from a positive baseline.',
+      category: ToolCategory.productivityAndKnowledge,
+      networkBadge: ToolNetworkBadge.offline,
+      defaultPolicy: ToolExecutionPolicy.autoRun,
+      defaultEnabled: true,
+    ),
+    ToolCatalogEntry(
       id: 'notes',
       title: 'Local Notes',
       description:
@@ -259,6 +305,17 @@ class ToolCatalog {
       defaultPolicy: ToolExecutionPolicy.askBeforeRunning,
       defaultEnabled: false,
       connectorId: AppConnectorId.phone,
+    ),
+    ToolCatalogEntry(
+      id: 'image_search',
+      title: 'Photo Search',
+      description: 'Show licensed Wikimedia Commons images in chat. '
+          'The query is sent to Wikimedia, not Google.',
+      category: ToolCategory.externalAndLan,
+      networkBadge: ToolNetworkBadge.internet,
+      defaultPolicy: ToolExecutionPolicy.askBeforeRunning,
+      defaultEnabled: true,
+      requiresInternet: true,
     ),
     ToolCatalogEntry(
       id: 'open_url',
@@ -533,7 +590,11 @@ class ToolPermissionStore {
   }
 
   /// Tools switched on by the composer's web search toggle.
-  static const Set<String> webSearchToolIds = {'web_search', 'fetch_url'};
+  static const Set<String> webSearchToolIds = {
+    'web_search',
+    'fetch_url',
+    'image_search',
+  };
 
   /// Resolves the exact set of tool IDs exposed to the model for this turn:
   /// enabled in Settings AND allowed for the active persona AND permitted

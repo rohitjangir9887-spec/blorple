@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../features/rag/domain/document.dart';
 import 'context_budget_manager.dart';
+import 'chat_attachment_limits.dart';
 
 class DocumentParseError implements Exception {
   final String message;
@@ -38,9 +39,15 @@ class SyncfusionPdfTextBackend implements PdfTextBackend {
   const SyncfusionPdfTextBackend();
 
   @override
-  List<String> extractPages(List<int> bytes) {
+  List<String> extractPages(List<int> bytes) => extractBounded(bytes);
+
+  List<String> extractBounded(List<int> bytes, {int? maxPages}) {
     final document = PdfDocument(inputBytes: bytes);
     try {
+      if (maxPages != null && document.pages.count > maxPages) {
+        throw DocumentParseError('PDF has more than $maxPages pages. '
+            'Split it or add it to Documents for retrieval.');
+      }
       final extractor = PdfTextExtractor(document);
       return List.generate(
         document.pages.count,
@@ -190,6 +197,71 @@ class DocumentIngestionService {
       }
     }
     return chunks;
+  }
+
+  /// A small PDF attached directly to chat keeps real page boundaries.
+  /// No text or pages are silently dropped to make a document fit.
+  Future<String> readChatPdf(
+    File file, {
+    void Function(int done, int total)? onOcrProgress,
+  }) async {
+    if (await file.length() > ChatAttachmentLimits.maxPdfBytes) {
+      throw const DocumentParseError('PDFs attached to chat must be 10 MB or smaller.');
+    }
+    List<String> pages;
+    try {
+      final bytes = await file.readAsBytes();
+      if (bytes.length < 5 ||
+          ascii.decode(bytes.sublist(0, 5), allowInvalid: true) != '%PDF-') {
+        throw const DocumentParseError('The selected file is not a valid PDF.');
+      }
+      final backend = _pdf;
+      pages = backend is SyncfusionPdfTextBackend
+          ? backend.extractBounded(bytes, maxPages: ChatAttachmentLimits.maxPdfPages)
+          : backend.extractPages(bytes);
+    } on DocumentParseError {
+      rethrow;
+    } catch (_) {
+      throw const DocumentParseError(
+        'This PDF is damaged, password-protected, or cannot be read.',
+      );
+    }
+    if (pages.length > ChatAttachmentLimits.maxPdfPages) {
+      throw const DocumentParseError('Split PDFs longer than 20 pages before attaching.');
+    }
+    if (pages.isEmpty) throw const DocumentParseError('The PDF has no pages.');
+    if (pages.every((page) => page.trim().isEmpty)) {
+      final scanner = _scannedReader;
+      if (scanner == null || !scanner.isSupported) {
+        throw const DocumentParseError('This scan needs Android on-device OCR.');
+      }
+      try {
+        pages = await scanner.readPages(
+          file.path,
+          maxPagesOverride: ChatAttachmentLimits.maxPdfPages,
+          requireAllPages: true,
+          onProgress: onOcrProgress,
+        );
+      } on OcrError catch (error) {
+        throw DocumentParseError(error.message);
+      }
+    }
+    if (pages.every((page) => page.trim().isEmpty)) {
+      throw const DocumentParseError(
+        'No text could be read. Try a clearer scan or a PDF with selectable text.',
+      );
+    }
+    final text = [
+      for (var i = 0; i < pages.length; i++)
+        'Page ${i + 1}:\n${pages[i].trim().isEmpty ? "[No readable text on this page]" : pages[i].trim()}',
+    ].join('\n\n');
+    if (text.length > ChatAttachmentLimits.maxDocumentCharacters) {
+      throw const DocumentParseError(
+        'This PDF has too much text for one chat attachment. '
+        'Split it or add it to Documents for retrieval.',
+      );
+    }
+    return text;
   }
 
   /// [onOcrProgress] reports (pagesDone, pagesTotal) when a scanned PDF has to

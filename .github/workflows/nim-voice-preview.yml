@@ -1,0 +1,94 @@
+name: Blorple Hindi Voice Android Preview
+on:
+  push:
+    branches: [feature/nim-hindi-voice]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Check NIM, generic providers and privacy
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test \
+            test/services/nvidia_nim_inference_test.dart \
+            test/services/openai_compatible_inference_service_test.dart \
+            test/features/offline_voice_test.dart \
+            test/features/voice_session_test.dart \
+            test/services/blorple_chat_extras_test.dart \
+            test/services/pdf_ingestion_test.dart \
+            test/services/nvidia_nim_only_preview_test.dart \
+            test/services/local_utility_tools_test.dart \
+            test/services/nim_response_modes_test.dart
+      - name: Build optimized ARM64 test APK
+        run: |
+          # This NIM chat preview doesn't need the optional LiteRT LLM backend.
+          # Retain the image engine and shared libraries for media tools.
+          sed -i '/^            - litert_lm$/d' pubspec.yaml
+          flutter build apk --release --split-per-abi --target-platform=android-arm64 \
+            --dart-define=BLORPLE_NIM_ONLY=true \
+            --android-project-arg=blorple.nimPreview=true \
+            --split-debug-info=build/nim-preview-symbols \
+            --android-skip-build-dependency-validation
+          mkdir -p preview
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk preview/Blorple-NIM-Voice-Preview-arm64.apk
+          cd preview
+          sha256sum Blorple-NIM-Voice-Preview-arm64.apk > SHA256SUMS.txt
+      - name: Verify APK packaging
+        run: |
+          python3 - <<'PYAPK'
+          import pathlib, zipfile
+          target = pathlib.Path('preview/Blorple-NIM-Voice-Preview-arm64.apk')
+          with zipfile.ZipFile(target) as apk:
+              names = set(apk.namelist())
+              assert apk.testzip() is None, 'APK ZIP integrity failed'
+              assert 'lib/arm64-v8a/libstable-diffusion.so' in names, 'Image runtime missing'
+              assert 'lib/arm64-v8a/libLiteRtLm.so' not in names, 'Excluded backend was bundled'
+              assert all(n.startswith('lib/arm64-v8a/') for n in names if n.startswith('lib/') and n.endswith('.so')), 'Unexpected Android ABI'
+              print(f'{target.name}: {target.stat().st_size:,} bytes')
+          PYAPK
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Blorple-NIM-Voice-Preview-arm64
+          path: preview/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/feature/nim-hindi-voice'
+    needs: preview
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Blorple-NIM-Voice-Preview-arm64
+          path: preview
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd preview && sha256sum -c SHA256SUMS.txt)
+          tag="nim-voice-preview-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Blorple Hindi Voice Android preview ${GITHUB_RUN_NUMBER}" \
+            --notes "ARM64 engineering APK, separately installable from official Blorple. NVIDIA key is supplied on-device. Voice requires a compatible Android offline speech recognizer and an installed offline voice. This is not an upstream or Play Store release." \
+            preview/Blorple-NIM-Voice-Preview-arm64.apk preview/SHA256SUMS.txt

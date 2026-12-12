@@ -12,6 +12,7 @@ import 'package:go_router/go_router.dart';
 import '../chat/presentation/providers/audio_provider.dart';
 import '../chat/presentation/providers/chat_provider.dart';
 import 'voice_session.dart';
+import 'offline_voice.dart';
 
 /// Hands-free voice conversation screen with a reactive layered gradient panel,
 /// live captions, morphing voice orb, elapsed call timer, and pill control tray.
@@ -26,6 +27,8 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
     with SingleTickerProviderStateMixin {
   late final VoiceSession _session;
   late final Ticker _ticker;
+  late final AppLifecycleListener _lifecycle;
+  late final _ProviderVoiceIo _voiceIo;
   final ValueNotifier<double> _seconds = ValueNotifier(0);
 
   Timer? _callTimer;
@@ -38,7 +41,13 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
   @override
   void initState() {
     super.initState();
-    _session = VoiceSession(_ProviderVoiceIo(ref))..addListener(_onChange);
+    _voiceIo = _ProviderVoiceIo(ref, speakerOn: () => _speakerOn);
+    _session = VoiceSession(_voiceIo)..addListener(_onChange);
+    _lifecycle = AppLifecycleListener(
+      onPause: () {
+        if (_session.isActive) unawaited(_session.stop());
+      },
+    );
     _ticker = createTicker((elapsed) {
       _seconds.value = elapsed.inMicroseconds / Duration.microsecondsPerSecond;
     });
@@ -69,6 +78,7 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
   @override
   void dispose() {
     _callTimer?.cancel();
+    _lifecycle.dispose();
     _ticker.dispose();
     _seconds.dispose();
     _session
@@ -96,7 +106,7 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
   void _toggleMute() {
     HapticFeedback.selectionClick();
     setState(() => _muted = !_muted);
-    if (_muted && _session.phase == VoicePhase.listening) {
+    if (_muted && _session.isActive) {
       unawaited(_session.stop());
     } else if (!_muted && _session.phase == VoicePhase.idle) {
       unawaited(_session.start());
@@ -116,26 +126,27 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
   }
 
   String _phaseLabel(String modelName) => switch (_session.phase) {
-        VoicePhase.idle => 'Ready · $modelName',
-        VoicePhase.listening => 'Listening · $modelName',
-        VoicePhase.thinking => 'Thinking · $modelName',
-        VoicePhase.speaking => 'Speaking · $modelName',
-      };
+    VoicePhase.idle => 'Ready · $modelName',
+    VoicePhase.listening => 'Listening · $modelName',
+    VoicePhase.thinking => 'Thinking · $modelName',
+    VoicePhase.speaking => 'Speaking · $modelName',
+  };
 
   double get _intensity => switch (_session.phase) {
-        VoicePhase.idle => 0.15,
-        VoicePhase.listening => 0.95,
-        VoicePhase.thinking => 0.50,
-        VoicePhase.speaking => 1.0,
-      };
+    VoicePhase.idle => 0.15,
+    VoicePhase.listening => 0.95,
+    VoicePhase.thinking => 0.50,
+    VoicePhase.speaking => 1.0,
+  };
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final model = ref.watch(chatProvider.select((s) => s.selectedModel));
-    final modelShort =
-        model.trim().isEmpty ? 'Local Model' : model.split('/').last;
+    final modelShort = model.trim().isEmpty
+        ? 'Local Model'
+        : model.split('/').last;
     final sttAvailable = ref.watch(sttProvider.select((s) => s.isAvailable));
 
     return Scaffold(
@@ -189,6 +200,7 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
                     onPressed: () {
                       HapticFeedback.selectionClick();
                       setState(() => _speakerOn = !_speakerOn);
+                      if (!_speakerOn) unawaited(_session.interrupt());
                     },
                   ),
                 ],
@@ -283,8 +295,10 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
 
               // ── Bottom Call Control Pill Tray ──
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: colors.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(999),
@@ -298,8 +312,9 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
                       backgroundColor: _muted
                           ? colors.errorContainer
                           : colors.surfaceContainerLowest,
-                      foregroundColor:
-                          _muted ? colors.onErrorContainer : colors.onSurface,
+                      foregroundColor: _muted
+                          ? colors.onErrorContainer
+                          : colors.onSurface,
                       onPressed: _toggleMute,
                     ),
                     const SizedBox(width: 24),
@@ -446,16 +461,15 @@ class _VoiceLiveCaption extends StatelessWidget {
     if (heard.isNotEmpty) {
       return Text(
         '\u201c$heard\u201d',
-        style: baseStyle?.copyWith(
-          color: Colors.white.withValues(alpha: 0.92),
-        ),
+        style: baseStyle?.copyWith(color: Colors.white.withValues(alpha: 0.92)),
       );
     }
 
     final placeholder = switch (phase) {
-      VoicePhase.idle => sttAvailable
-          ? 'Tap the glowing orb to start a hands-free conversation.'
-          : 'Tap the orb to start. Microphone permission is requested on first use.',
+      VoicePhase.idle =>
+        sttAvailable
+            ? 'Tap the glowing orb to start a hands-free conversation.'
+            : 'Tap the orb to start. Microphone permission is requested on first use.',
       VoicePhase.listening =>
         'Listening… speak naturally whenever you’re ready.',
       VoicePhase.thinking => 'Thinking through your request…',
@@ -464,9 +478,7 @@ class _VoiceLiveCaption extends StatelessWidget {
 
     return Text(
       placeholder,
-      style: baseStyle?.copyWith(
-        color: Colors.white.withValues(alpha: 0.85),
-      ),
+      style: baseStyle?.copyWith(color: Colors.white.withValues(alpha: 0.85)),
     );
   }
 }
@@ -656,7 +668,8 @@ class _VoiceMorphBlobPainter extends CustomPainter {
     final path = Path();
     for (var i = 0; i < steps; i++) {
       final a = (i / steps) * math.pi * 2;
-      final wobble = 1.0 +
+      final wobble =
+          1.0 +
           amp *
               (0.55 * math.sin(a * 3 + t * 2.1) +
                   0.30 * math.cos(a * 4 - t * 1.7) +
@@ -724,70 +737,133 @@ class _VoiceMorphBlobPainter extends CustomPainter {
 /// Connects the voice loop to speech recognition, the chat pipeline and text
 /// to speech through the existing providers.
 class _ProviderVoiceIo implements VoiceIo {
-  _ProviderVoiceIo(this._ref);
+  _ProviderVoiceIo(this._ref, {required this.speakerOn});
 
   final WidgetRef _ref;
+  final bool Function() speakerOn;
+  String _transcript = '';
+  bool _voiceReplyPending = false;
+  int _listenGeneration = 0;
+  Completer<String>? _activeListen;
 
   @override
   Future<String> listen(void Function(String partial) onPartial) async {
+    final generation = ++_listenGeneration;
     final done = Completer<String>();
+    _activeListen = done;
+    final stt = _ref.read(sttProvider.notifier);
+    final locale = WidgetsBinding.instance.platformDispatcher.locale;
+    final listenLocale =
+        locale.languageCode == 'hi' || locale.countryCode == 'IN'
+        ? 'hi_IN'
+        : 'en_US';
     var last = '';
+    Timer? terminal;
     final subscription = _ref.listenManual<bool>(
       sttProvider.select((s) => s.isListening),
       (previous, listening) {
         if (previous == true && !listening && !done.isCompleted) {
-          done.complete(last);
+          // Android can signal end before delivering its last result.
+          terminal?.cancel();
+          terminal = Timer(const Duration(milliseconds: 300), () {
+            if (!done.isCompleted) done.complete(last);
+          });
         }
       },
     );
     try {
-      await _ref.read(sttProvider.notifier).startListening((words) {
-        last = words;
-        onPartial(words);
-      });
-      if (!_ref.read(sttProvider).isListening && !done.isCompleted) {
-        done.complete('');
+      await stt.startListening(
+        (words) {
+          if (generation != _listenGeneration || done.isCompleted) return;
+          last = words;
+          onPartial(words);
+        },
+        offlineVoice: true,
+        localeId: listenLocale,
+        onFinal: () {
+          if (!done.isCompleted) done.complete(last);
+        },
+        allowStart: () => generation == _listenGeneration,
+      );
+      if (generation != _listenGeneration) return '';
+      if (!_ref.read(sttProvider).isListening &&
+          terminal == null &&
+          !done.isCompleted) {
+        terminal = Timer(const Duration(milliseconds: 300), () {
+          if (!done.isCompleted) done.complete(last);
+        });
       }
-      return await done.future
-          .timeout(const Duration(seconds: 45), onTimeout: () => last);
+      final words = await done.future.timeout(
+        const Duration(seconds: 45),
+        onTimeout: () => last,
+      );
+      if (generation != _listenGeneration) return '';
+      final error = _ref.read(sttProvider).error;
+      if (words.isEmpty &&
+          error != null &&
+          error != 'error_no_match' &&
+          error != 'error_speech_timeout') {
+        throw const VoiceSetupException(
+          'ऑफ़लाइन पहचान शुरू नहीं हुई। माइक की अनुमति और Android का भाषा पैक जाँचो।',
+        );
+      }
+      return words;
     } finally {
+      if (identical(_activeListen, done)) _activeListen = null;
+      terminal?.cancel();
       subscription.close();
+      if (generation == _listenGeneration) await stt.stopListening();
     }
   }
 
   @override
   Future<String?> ask(String text) async {
-    await _ref.read(chatProvider.notifier).sendMessage(text);
-    final messages = _ref.read(chatProvider).messages;
-    if (messages.isEmpty) return null;
-    final last = messages.last;
-    if (last.role != 'assistant' ||
-        last.content.startsWith('⚠️') ||
-        last.content.startsWith('🌡️')) {
-      return null;
+    final before = _ref.read(chatProvider);
+    if (before.isGenerating) return null;
+    _transcript = text;
+    _voiceReplyPending = true;
+    try {
+      await _ref
+          .read(chatProvider.notifier)
+          .sendMessage(text, voiceReply: true);
+      if (!_voiceReplyPending) return null;
+      final messages = _ref.read(chatProvider).messages;
+      if (messages.length <= before.messages.length || messages.isEmpty) {
+        return null;
+      }
+      final last = messages.last;
+      if (last.role != 'assistant' ||
+          last.content.startsWith('⚠️') ||
+          last.content.startsWith('🌡️')) {
+        return null;
+      }
+      return last.content;
+    } finally {
+      _voiceReplyPending = false;
     }
-    return last.content;
   }
 
   @override
   Future<void> speak(String text) async {
-    final id = 'voice-${DateTime.now().microsecondsSinceEpoch}';
-    await _ref.read(ttsProvider.notifier).speak(text, id);
-    if (_ref.read(ttsProvider) == null) return;
-    final done = Completer<void>();
-    final subscription = _ref.listenManual<String?>(ttsProvider, (_, state) {
-      if (state == null && !done.isCompleted) done.complete();
-    });
-    try {
-      await done.future.timeout(const Duration(minutes: 5), onTimeout: () {});
-    } finally {
-      subscription.close();
-    }
+    if (!speakerOn()) return;
+    final locale =
+        WidgetsBinding.instance.platformDispatcher.locale.languageCode;
+    await _ref
+        .read(ttsProvider.notifier)
+        .speakOffline(text, hindi: wantsHindiVoice(text, _transcript, locale));
   }
 
   @override
   Future<void> stopAll() async {
-    await _ref.read(sttProvider.notifier).stopListening();
-    await _ref.read(ttsProvider.notifier).stop();
+    _listenGeneration++;
+    final active = _activeListen;
+    if (active != null && !active.isCompleted) active.complete('');
+    final stt = _ref.read(sttProvider.notifier);
+    final tts = _ref.read(ttsProvider.notifier);
+    if (_voiceReplyPending) {
+      _voiceReplyPending = false;
+      _ref.read(chatProvider.notifier).cancelGeneration();
+    }
+    await Future.wait([stt.stopListening(), tts.stop()]);
   }
 }

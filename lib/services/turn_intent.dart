@@ -65,6 +65,33 @@ class TurnIntentClassifier {
       r'```|\b(def|class|function|import|SELECT|const|var|let)\b|[{};]\s*$',
       multiLine: true);
 
+  static final Map<String, RegExp> _utilityPatterns = {
+    'date_difference': RegExp(
+      r'\b(date difference|days between|days (?:from|apart)|how many days from)\b'
+      r'|दिनों का अंतर|कितने दिन हुए|कितने दिन.*बीच|बीच.*कितने दिन',
+      caseSensitive: false,
+    ),
+    'unit_convert': RegExp(
+      r'\b(unit conversion|convert .{0,45}\d.{0,50}\bto\b|\d[\d.]*\s*(?:km|m|cm|kg|g|lb|ha|acre|acres|milliliters?|liters?)\s+(?:to|in)\b)'
+      r'|इकाई बदल|किलोमीटर.*मीटर|हेक्टेयर.*एकड़|एकड़.*हेक्टेयर',
+      caseSensitive: false,
+    ),
+    'word_count': RegExp(
+      r'\b(word count|count (?:the )?words|how many words)\b|शब्द गिन|कितने शब्द',
+      caseSensitive: false,
+    ),
+    'json_format': RegExp(
+      r'\b((?:format|validate|pretty[ -]?print)\s+(?:(?:this|the)\s+)?json|json formatter|(?:is this|is the) valid json)\b'
+      r'|JSON.*(?:फ़ॉर्मैट|फॉर्मेट|सही है|जाँच)',
+      caseSensitive: false,
+    ),
+    'percentage_change': RegExp(
+      r'\b(percent(?:age)? (?:change|increase|decrease)|(?:increase|decrease) by what percent)\b'
+      r'|प्रतिशत (?:बदलाव|परिवर्तन|वृद्धि|कमी)',
+      caseSensitive: false,
+    ),
+  };
+
   static final Map<String, RegExp> _toolPatterns = {
     'calculator': RegExp(
       r'\d\s*[-+*/x×÷^%]\s*\d|\b(calculate|calculation|compute|sum of|square root|sqrt|percent(age)? of|how much is|what is \d)\b',
@@ -155,6 +182,13 @@ class TurnIntentClassifier {
     caseSensitive: false,
   );
 
+  static final RegExp _imageSearch = RegExp(
+    r'\b(?:find|search(?: for)?|show(?: me)?|look up|google)\b.{0,90}\b(?:photos?|pictures?|images?)\b|'
+    r'\b(?:photos?|pictures?|images?)\b.{0,50}\b(?:from google|search|dikhao|dhundho|dikhana)\b|'
+    r'(?:फोटो|तस्वीर|चित्र).{0,50}(?:दिखा|ढूंढ|ढूँढ|खोज)|(?:दिखा|खोज).{0,50}(?:फोटो|तस्वीर|चित्र)',
+    caseSensitive: false,
+  );
+
   static final RegExp _nonLatin = RegExp(r'[^\x00-\x7FÀ-ɏ]');
 
   /// Classifies [message]. When it is a short "yes, do it" reply,
@@ -168,14 +202,32 @@ class TurnIntentClassifier {
       source = '$previousUserMessage\n$text';
     }
 
+    final imageSearch = _imageSearch.hasMatch(source);
+    final utilityTools = {
+      for (final entry in _utilityPatterns.entries)
+        if (entry.value.hasMatch(source)) entry.key,
+    };
+    if (utilityTools.isNotEmpty && !imageSearch) {
+      // A concrete utility request needs neither web search nor device access.
+      // In particular, ISO dates and JSON samples are not arithmetic prompts.
+      return TurnIntent(
+        chitChat: false,
+        needsReasoning: false,
+        tools: utilityTools,
+        wantsDocuments: false,
+        wantsWeb: false,
+      );
+    }
+
     // Scripts the patterns do not cover: do not hide anything.
     if (_nonLatin.allMatches(text).length > text.length / 3) {
       return TurnIntent(
         chitChat: false,
         needsReasoning: text.length > 160,
-        tools: _toolPatterns.keys.toSet(),
+        tools: {..._toolPatterns.keys, ...utilityTools, if (imageSearch) 'image_search'},
         wantsDocuments: true,
         wantsWeb: true,
+        forcedTool: imageSearch ? 'image_search' : null,
       );
     }
 
@@ -197,7 +249,9 @@ class TurnIntentClassifier {
     final wantsWeb = _web.hasMatch(source) ||
         (source.contains('?') && source.split(RegExp(r'\s+')).length >= 4);
     String? forcedTool;
-    if (_timerRequest.hasMatch(text)) {
+    if (imageSearch) {
+      forcedTool = 'image_search';
+    } else if (_timerRequest.hasMatch(text)) {
       forcedTool = 'set_timer';
     } else if (_alarmRequest.hasMatch(text)) {
       forcedTool = 'set_alarm';

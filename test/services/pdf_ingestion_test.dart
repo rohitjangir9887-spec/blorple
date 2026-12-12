@@ -62,6 +62,25 @@ void main() {
     expect(chunks.every((chunk) => chunk.metadata['section'] == null), isTrue);
   });
 
+  test('direct chat PDF reads actual selectable text and page numbers',
+      () async {
+    final file = await _buildPdf(directory, ['Mustard seed.', 'Wheat flower.']);
+    final content = await DocumentIngestionService().readChatPdf(file);
+    expect(content, contains('Page 1:\nMustard seed.'));
+    expect(content, contains('Page 2:\nWheat flower.'));
+  });
+
+  test('direct chat PDF rejects too many pages instead of silently truncating',
+      () async {
+    final file = await _buildPdf(directory, ['Valid PDF']);
+    await expectLater(
+      DocumentIngestionService(
+        pdfBackend: _FakePdfBackend(List.filled(21, 'Page')),
+      ).readChatPdf(file),
+      throwsA(isA<DocumentParseError>()),
+    );
+  });
+
   test('the PDF engine can be swapped without touching chunking', () async {
     final file = await _buildPdf(directory, ['ignored by the fake backend']);
 

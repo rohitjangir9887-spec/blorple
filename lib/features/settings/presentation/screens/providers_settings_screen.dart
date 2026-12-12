@@ -26,12 +26,11 @@ import '../../../code/domain/code_models.dart';
 import '../../../model_browser/presentation/widgets/company_logo_badge.dart';
 import '../../../code/presentation/widgets/device_setup_sheet.dart';
 import '../../../code/providers/code_providers.dart';
-import '../widgets/model_settings_dialog.dart';
 
 enum _ProviderFilterTab { connected, notConnected }
 
 /// Unified Providers hub: ChatGPT, Coding Agents (with folder, dynamic
-/// backend models & reasoning effort), Ollama, custom OpenAI-compatible
+/// backend models & reasoning effort), NVIDIA NIM, custom OpenAI-compatible
 /// endpoints, and the local OpenAI-compatible API server.
 class ProvidersSettingsScreen extends ConsumerStatefulWidget {
   const ProvidersSettingsScreen({super.key});
@@ -47,7 +46,6 @@ class _ProvidersSettingsScreenState
   bool _isRefreshing = false;
   final Set<CodeEngineKind> _probingAgents = <CodeEngineKind>{};
 
-  final TextEditingController _ollamaUrlController = TextEditingController();
   final TextEditingController _serverPortController = TextEditingController(
     text: '8080',
   );
@@ -57,18 +55,12 @@ class _ProvidersSettingsScreenState
   bool _serverLocalhostOnly = true;
 
   /// True until the first bridge refresh lists the paired device's agents.
-  bool _loadingAgents = true;
+  bool _loadingAgents = !nvidiaNimOnly;
 
   @override
   void initState() {
     super.initState();
     final storage = ref.read(storageServiceProvider);
-    final urlVal = storage.getSetting(
-      AppConstants.ollamaBaseUrlKey,
-      defaultValue: AppConstants.defaultOllamaBaseUrl,
-    );
-    _ollamaUrlController.text =
-        urlVal is String ? urlVal : AppConstants.defaultOllamaBaseUrl;
     final savedOrigins = storage.getSetting(
       AppConstants.openAiServerAllowedOriginsKey,
       defaultValue: '',
@@ -77,6 +69,7 @@ class _ProvidersSettingsScreenState
       _serverOriginsController.text = savedOrigins;
     }
     _loadRemoteProviders();
+    if (nvidiaNimOnly) return;
     Future.microtask(() async {
       await _refreshBridgeDevices();
       if (mounted) setState(() => _loadingAgents = false);
@@ -85,7 +78,6 @@ class _ProvidersSettingsScreenState
 
   @override
   void dispose() {
-    _ollamaUrlController.dispose();
     _serverPortController.dispose();
     _serverOriginsController.dispose();
     super.dispose();
@@ -93,7 +85,12 @@ class _ProvidersSettingsScreenState
 
   Future<void> _loadRemoteProviders() async {
     final providers = await ref.read(remoteProviderRegistryProvider).load();
-    if (mounted) setState(() => _remoteProviders = providers);
+    if (!mounted) return;
+    setState(() => _remoteProviders = nvidiaNimOnly
+        ? providers
+            .where((p) => NvidiaNimCatalog.isDedicatedProvider(p.id, p.baseUrl))
+            .toList()
+        : providers);
   }
 
   Future<void> _refreshBridgeDevices() async {
@@ -105,11 +102,12 @@ class _ProvidersSettingsScreenState
   Future<void> _refreshAll() async {
     if (_isRefreshing) return;
     setState(() => _isRefreshing = true);
-    ref.invalidate(ollamaConnectionProvider);
-    ref.invalidate(modelsProvider);
-    ref.invalidate(chatGptAccountProvider);
+    if (!nvidiaNimOnly) ref.invalidate(chatGptAccountProvider);
     ref.invalidate(unifiedModelsProvider);
-    await Future.wait([_refreshBridgeDevices(), _loadRemoteProviders()]);
+    await Future.wait([
+      if (!nvidiaNimOnly) _refreshBridgeDevices(),
+      _loadRemoteProviders(),
+    ]);
     if (mounted) setState(() => _isRefreshing = false);
   }
 
@@ -126,73 +124,6 @@ class _ProvidersSettingsScreenState
       if (mounted) {
         setState(() => _probingAgents.remove(kind));
       }
-    }
-  }
-
-  Future<void> _updateOllamaEndpoint(String newUrl) async {
-    final storage = ref.read(storageServiceProvider);
-    final normalizedUrl = newUrl.trim();
-    if (!UrlValidator.isHttpUrlString(normalizedUrl)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter a valid HTTP or HTTPS URL.')),
-      );
-      return;
-    }
-    final uri = Uri.parse(normalizedUrl);
-    final isLoopback = NetworkPolicyService().isLoopback(uri);
-
-    if (!isLoopback) {
-      final confirmed = await showGlassDialog<bool>(
-        context: context,
-        builder: (dialogCtx) => GlassDialog.alert(
-          icon: AppIcon(
-            AppIcons.warningAmberRounded,
-            color: Theme.of(dialogCtx).colorScheme.error,
-          ),
-          title: const Text('Remote Endpoint Warning'),
-          content: Text(
-            'Chat messages and prompts will be sent to $normalizedUrl. '
-            'Continue only if you trust this server.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogCtx, false),
-              style: TextButton.styleFrom(
-                foregroundColor: Theme.of(dialogCtx).colorScheme.onSurface,
-              ),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogCtx, true),
-              style: _neutralFilledStyle(dialogCtx),
-              child: const Text('Trust & Save'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true) {
-        final saved = storage.getSetting(
-          AppConstants.ollamaBaseUrlKey,
-          defaultValue: AppConstants.defaultOllamaBaseUrl,
-        );
-        _ollamaUrlController.text =
-            saved is String ? saved : AppConstants.defaultOllamaBaseUrl;
-        return;
-      }
-    }
-
-    ref.read(ollamaServiceProvider).updateBaseUrl(normalizedUrl);
-    await storage.saveSetting(AppConstants.ollamaBaseUrlKey, normalizedUrl);
-    ref.invalidate(ollamaConnectionProvider);
-    ref.invalidate(modelsProvider);
-    if (mounted) {
-      setState(() {});
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Ollama endpoint updated to $normalizedUrl'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
     }
   }
 
@@ -635,21 +566,21 @@ class _ProvidersSettingsScreenState
       defaultValue: false,
     );
     final strictOffline = strictOfflineVal is bool ? strictOfflineVal : false;
-    final defaultModel =
-        (storage.getSetting(AppConstants.defaultModelKey) as String?) ?? '';
+    final chatGptSignedIn = !nvidiaNimOnly &&
+        ref.watch(chatGptAccountProvider).value?.signedIn == true;
 
-    final chatGptAsync = ref.watch(chatGptAccountProvider);
-    final chatGptSignedIn = chatGptAsync.value?.signedIn == true;
-
-    final ollamaAsync = ref.watch(ollamaConnectionProvider);
-    final ollamaConnected = ollamaAsync.asData?.value.isConnected == true;
-
-    final devicesState = ref.watch(codeDevicesProvider);
+    final devicesState = nvidiaNimOnly
+        ? const CodeDevicesState()
+        : ref.watch(codeDevicesProvider);
     final activeDevice = devicesState.activeDevice;
     final bridgeConnected = activeDevice != null && activeDevice.isConnected;
     final liveAgents = devicesState.agentsFor(activeDevice?.id);
-    final cachedModelsByAgent = ref.watch(cachedAgentModelsProvider);
-    final agentDefaultsByEngine = ref.watch(agentDefaultsProvider);
+    final cachedModelsByAgent = nvidiaNimOnly
+        ? const <String, List<AgentModelOption>>{}
+        : ref.watch(cachedAgentModelsProvider);
+    final agentDefaultsByEngine = nvidiaNimOnly
+        ? const <String, AgentProviderDefaults>{}
+        : ref.watch(agentDefaultsProvider);
 
     BridgeAgentDescriptor? descriptorFor(CodeEngineKind kind) {
       for (final a in liveAgents) {
@@ -658,8 +589,9 @@ class _ProvidersSettingsScreenState
       return null;
     }
 
-    final cloudEngines =
-        CodeEngineKind.values.where((k) => k.isCloud).toList(growable: false);
+    final cloudEngines = nvidiaNimOnly
+        ? const <CodeEngineKind>[]
+        : CodeEngineKind.values.where((k) => k.isCloud).toList(growable: false);
     final connectedAgents = <CodeEngineKind>[];
     final disconnectedAgents = <CodeEngineKind>[];
     for (final kind in cloudEngines) {
@@ -676,12 +608,11 @@ class _ProvidersSettingsScreenState
     final localApiServer = ref.watch(openAiServerServiceProvider);
 
     final connectedCount = (chatGptSignedIn ? 1 : 0) +
-        (ollamaIntegrationEnabled && ollamaConnected ? 1 : 0) +
         _remoteProviders.length +
         connectedAgents.length;
-    final disconnectedCount = (chatGptSignedIn ? 0 : 1) +
-        (ollamaIntegrationEnabled && !ollamaConnected ? 1 : 0) +
-        disconnectedAgents.length;
+    final disconnectedCount = nvidiaNimOnly
+        ? (_remoteProviders.isEmpty ? 1 : 0)
+        : (chatGptSignedIn ? 0 : 1) + disconnectedAgents.length;
 
     final toggleStyle = _monochromeToggleStyle(colors);
 
@@ -694,7 +625,16 @@ class _ProvidersSettingsScreenState
         actions: [
           IconButton(
             tooltip: 'Add provider',
-            onPressed: strictOffline ? null : () => _showRemoteProviderDialog(),
+            onPressed: strictOffline
+                ? null
+                : () async {
+                    if (nvidiaNimOnly) {
+                      await showNvidiaNimSetupSheet(context);
+                      if (mounted) await _loadRemoteProviders();
+                    } else {
+                      await _showRemoteProviderDialog();
+                    }
+                  },
             icon: AppIcon(
               AppIcons.add,
               size: 19,
@@ -808,28 +748,20 @@ class _ProvidersSettingsScreenState
               const SizedBox(height: 6),
             ],
 
-            // 3. Connected Ollama (URL + detected models)
-            if (ollamaIntegrationEnabled && ollamaConnected) ...[
-              _buildOllamaCard(
-                context: context,
-                ollamaAsync: ollamaAsync,
-                defaultModel: defaultModel,
-                showModelStoreAction: true,
-              ),
-              const SizedBox(height: 16),
-            ],
-
             // 4. Connected custom OpenAI-compatible providers
             if (_remoteProviders.isNotEmpty) ...[
               _SectionHeading(
-                title: 'OpenAI-compatible',
-                trailing: _GlassPillButton(
-                  label: 'Add',
-                  icon: LucideIcons.plus,
-                  compact: true,
-                  onTap:
-                      strictOffline ? null : () => _showRemoteProviderDialog(),
-                ),
+                title: nvidiaNimOnly ? 'NVIDIA NIM' : 'OpenAI-compatible',
+                trailing: nvidiaNimOnly
+                    ? null
+                    : _GlassPillButton(
+                        label: 'Add',
+                        icon: LucideIcons.plus,
+                        compact: true,
+                        onTap: strictOffline
+                            ? null
+                            : () => _showRemoteProviderDialog(),
+                      ),
               ),
               GlassPanel(
                 radius: 26,
@@ -894,24 +826,14 @@ class _ProvidersSettingsScreenState
             ],
           ] else ...[
             // ── NOT CONNECTED TAB ──
-            if (!chatGptSignedIn) ...[
+            if (!nvidiaNimOnly && !chatGptSignedIn) ...[
               _ChatGptProviderCard(strictOffline: strictOffline),
               const SizedBox(height: 14),
             ],
 
-            if (ollamaIntegrationEnabled && !ollamaConnected) ...[
-              _buildOllamaCard(
-                context: context,
-                ollamaAsync: ollamaAsync,
-                defaultModel: defaultModel,
-              ),
-              const SizedBox(height: 18),
-            ],
-
-            if (!ollamaIntegrationEnabled &&
-                !_remoteProviders.any(
-                  (p) => p.id == NvidiaNimCatalog.providerId,
-                )) ...[
+            if (!_remoteProviders.any(
+              (p) => p.id == NvidiaNimCatalog.providerId,
+            )) ...[
               _SectionHeading(
                 title: 'NVIDIA NIM',
                 trailing: _GlassPillButton(
@@ -1005,234 +927,6 @@ class _ProvidersSettingsScreenState
           _SectionHeading(title: 'OpenAI-compatible Local API'),
           _buildLocalApiCard(context, localApiServer, toggleStyle),
         ],
-      ),
-    );
-  }
-
-  Widget _buildOllamaCard({
-    required BuildContext context,
-    required AsyncValue<OllamaConnectionSnapshot> ollamaAsync,
-    required String defaultModel,
-    bool showModelStoreAction = false,
-  }) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final storage = ref.read(storageServiceProvider);
-    final currentUrl = _ollamaUrlController.text.trim().isEmpty
-        ? AppConstants.defaultOllamaBaseUrl
-        : _ollamaUrlController.text.trim();
-    final parsedUri = Uri.tryParse(currentUrl) ??
-        Uri.parse(AppConstants.defaultOllamaBaseUrl);
-    final isLocal = NetworkPolicyService().isLoopback(parsedUri);
-
-    return GlassPanel(
-      radius: 26,
-      density: GlassDensity.regular,
-      shadow: true,
-      child: Material(
-        type: MaterialType.transparency,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  _ProviderLogoBox(
-                    child: Icon(
-                      LucideIcons.server,
-                      size: 18,
-                      color: colors.onSurface,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Ollama',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          isLocal ? 'On device' : 'Network host',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (showModelStoreAction) ...[
-                    _GlassPillButton(
-                      label: 'Model Store',
-                      icon: LucideIcons.store,
-                      compact: true,
-                      onTap: () => context.push('/settings/model-catalog'),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  ollamaAsync.when(
-                    data: (conn) => _StatusPill(
-                      label: conn.isConnected ? 'Connected' : 'Disconnected',
-                      active: conn.isConnected,
-                    ),
-                    loading: () => const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    error: (_, __) =>
-                        const _StatusPill(label: 'Error', active: false),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _ollamaUrlController,
-                      autocorrect: false,
-                      keyboardType: TextInputType.url,
-                      decoration: InputDecoration(
-                        labelText: 'Base URL',
-                        isDense: true,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(28),
-                        ),
-                      ),
-                      onSubmitted: _updateOllamaEndpoint,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  _GlassPillButton(
-                    label: 'Save',
-                    compact: true,
-                    primary: true,
-                    onTap: () =>
-                        _updateOllamaEndpoint(_ollamaUrlController.text),
-                  ),
-                ],
-              ),
-              ollamaAsync.when(
-                data: (connection) {
-                  if (!connection.isConnected) {
-                    return Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: _GlassPillButton(
-                        label: 'Retry connection',
-                        icon: LucideIcons.refreshCw,
-                        fullWidth: true,
-                        primary: true,
-                        onTap: _refreshAll,
-                      ),
-                    );
-                  }
-                  if (connection.models.isEmpty) {
-                    return Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        'No Ollama models found.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    );
-                  }
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: RadioGroup<String>(
-                      groupValue: defaultModel,
-                      onChanged: (val) {
-                        if (val == null) return;
-                        HapticFeedback.selectionClick();
-                        storage.saveSetting(AppConstants.defaultModelKey, val);
-                        setState(() {});
-                      },
-                      child: Column(
-                        children: [
-                          for (final model in connection.models)
-                            ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(
-                                model.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '${(model.size / 1024 / 1024 / 1024).toStringAsFixed(1)} GB',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Radio<String>(
-                                    value: model.name,
-                                    activeColor: colors.onSurface,
-                                  ),
-                                  IconButton(
-                                    icon: AppIcon(
-                                      AppIcons.edit,
-                                      size: 18,
-                                      color: colors.onSurface,
-                                    ),
-                                    onPressed: () {
-                                      HapticFeedback.lightImpact();
-                                      showGlassDialog(
-                                        context: context,
-                                        builder: (ctx) => ModelSettingsDialog(
-                                          modelName: model.name,
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                  IconButton(
-                                    icon: AppIcon(
-                                      AppIcons.deleteOutline,
-                                      size: 18,
-                                      color: colors.error,
-                                    ),
-                                    onPressed: () async {
-                                      HapticFeedback.mediumImpact();
-                                      await ref
-                                          .read(ollamaServiceProvider)
-                                          .deleteModel(model.name);
-                                      _refreshAll();
-                                    },
-                                  ),
-                                ],
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-                loading: () => const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 16),
-                  child: Center(child: CircularProgressIndicator()),
-                ),
-                error: (e, _) => Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Text(
-                    '$e',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.error,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

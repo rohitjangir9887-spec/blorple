@@ -139,6 +139,7 @@ class _ToolPermissionsScreenState extends ConsumerState<ToolPermissionsScreen>
 
 /// Tools shown in the Web Search section instead of their catalog category.
 const List<String> _webToolIds = [
+  'image_search',
   'web_search',
   'fetch_url',
   'wikipedia_search',

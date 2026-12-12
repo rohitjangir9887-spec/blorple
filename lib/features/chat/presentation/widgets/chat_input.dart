@@ -6,7 +6,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:go_router/go_router.dart';
 import 'package:waveform_flutter/waveform_flutter.dart';
 import '../../../../core/constants/app_constants.dart';
@@ -25,6 +27,8 @@ import '../../domain/models/chat_message.dart';
 import '../../../../services/inference_service_factory.dart';
 import 'chat_reasoning_chip.dart';
 import 'composer_plus_sheet.dart';
+import 'chat_additions.dart';
+import '../../../media/presentation/screens/image_studio_screen.dart';
 import 'connect_mcp_sheet.dart';
 import 'quick_decision_sheet.dart';
 import 'dictation_dune.dart';
@@ -34,6 +38,10 @@ import '../providers/audio_provider.dart';
 import '../../../../providers/model_manager_provider.dart';
 import '../../../../models/local_model.dart';
 import '../../../../services/remote_provider_registry.dart';
+import '../../../../services/chat_attachment_limits.dart';
+import '../../../../services/document_ingestion_service.dart';
+import '../../../../services/rag_service.dart' show documentIngestionServiceProvider;
+import '../../../../services/nvidia_nim_catalog.dart';
 import '../../../settings/presentation/widgets/web_search_connectors.dart'
     show providerDisplayName, showWebSearchPickerSheet, webSearchViewProvider;
 
@@ -54,7 +62,6 @@ class _ChatInputState extends ConsumerState<ChatInput> {
   final List<Uint8List> _selectedImages = [];
   final List<TextFileAttachment> _selectedFiles = [];
   Timer? _debounceTimer;
-  bool _limitHapticTriggered = false;
   List<Skill> _suggestions = [];
 
   // Dictation: the words heard so far and the live mic level for the dune.
@@ -112,15 +119,6 @@ class _ChatInputState extends ConsumerState<ChatInput> {
       final storage = ref.read(storageServiceProvider);
       storage.saveDraft(draftKey, _controller.text);
     });
-
-    final hasReachedLimit =
-        _controller.text.length >= AppConstants.maxInputLength;
-    if (hasReachedLimit && !_limitHapticTriggered) {
-      HapticFeedback.heavyImpact();
-      _limitHapticTriggered = true;
-    } else if (!hasReachedLimit) {
-      _limitHapticTriggered = false;
-    }
 
     // Check for autocomplete suggestions
     final text = _controller.text;
@@ -194,106 +192,192 @@ class _ChatInputState extends ConsumerState<ChatInput> {
     }
   }
 
+  bool _pickingAttachment = false;
+
+  void _attachmentStatus(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
   Future<void> _pickImage() async {
-    final storage = ref.read(storageServiceProvider);
-    if (storage.getSetting(
-      AppConstants.hapticFeedbackKey,
-      defaultValue: false,
-    )) {
-      HapticFeedback.selectionClick();
+    if (_pickingAttachment) return;
+    if (ref.read(editingMessageProvider) != null) {
+      _attachmentStatus('Use a new message to attach photos.');
+      return;
     }
-
-    final l10n = AppLocalizations.of(context);
-    final source = await showImageSourceSheet(
-      context: context,
-      title: l10n.chatInputAttachImageTitle,
-      cameraLabel: l10n.chatInputCamera,
-      galleryLabel: l10n.chatInputGallery,
-    );
-
-    if (source != null) {
-      final XFile? image = await _picker.pickImage(
-        source: source,
-        maxWidth: 1024,
-        maxHeight: 1024,
+    final remaining = ChatAttachmentLimits.maxPhotos - _selectedImages.length;
+    if (remaining <= 0) {
+      _attachmentStatus('You can attach up to 10 photos per message.');
+      return;
+    }
+    _pickingAttachment = true;
+    try {
+      final l10n = AppLocalizations.of(context);
+      final source = await showImageSourceSheet(
+        context: context,
+        title: l10n.chatInputAttachImageTitle,
+        cameraLabel: l10n.chatInputCamera,
+        galleryLabel: '${l10n.chatInputGallery} · up to $remaining',
       );
-      if (image != null) {
-        final bytes = await image.readAsBytes();
-        setState(() {
-          _selectedImages.add(bytes);
-        });
+      if (!mounted || source == null) return;
+      final owner = ref.read(chatProvider).currentSessionId;
+      final List<XFile> files;
+      if (source == ImageSource.gallery && remaining > 1) {
+        files = await _picker.pickMultiImage(
+          limit: remaining,
+          maxWidth: 1024,
+          maxHeight: 1024,
+          imageQuality: 85,
+          requestFullMetadata: false,
+        );
+      } else {
+        final file = await _picker.pickImage(
+          source: source,
+          maxWidth: 1024,
+          maxHeight: 1024,
+          imageQuality: 85,
+          requestFullMetadata: false,
+        );
+        files = file == null ? const [] : [file];
       }
+      if (!mounted || files.isEmpty) return;
+      if (files.length > remaining) {
+        _attachmentStatus('Select at most $remaining more photos.');
+        return;
+      }
+      final sizes = [
+        ..._selectedImages.map((image) => image.length),
+        for (final file in files) await file.length(),
+      ];
+      final error = ChatAttachmentLimits.photoSizesError(sizes);
+      if (error != null) {
+        _attachmentStatus(error);
+        return;
+      }
+      final selected = <Uint8List>[];
+      for (final file in files) {
+        final bytes = await file.readAsBytes();
+        if (ChatAttachmentLimits.imageMime(bytes) == null) {
+          _attachmentStatus('Only JPEG, PNG and WebP are accepted. None of this selection was added.');
+          return;
+        }
+        selected.add(bytes);
+      }
+      if (!mounted || ref.read(chatProvider).currentSessionId != owner) return;
+      setState(() => _selectedImages.addAll(selected));
+    } catch (_) {
+      _attachmentStatus('Could not open the selected photos.');
+    } finally {
+      _pickingAttachment = false;
     }
   }
 
   Future<void> _pickFile() async {
-    final storage = ref.read(storageServiceProvider);
-    if (storage.getSetting(
-      AppConstants.hapticFeedbackKey,
-      defaultValue: false,
-    )) {
-      HapticFeedback.selectionClick();
-    }
-
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['txt', 'md', 'json', 'csv', 'log'],
-      allowMultiple: false,
-      withData: true,
-    );
-
-    if (result == null || result.files.isEmpty) return;
-    final file = result.files.first;
-    if (file.bytes == null) return;
-
-    final maxBytes = AppConstants.maxTextFileAttachmentBytes;
-    if (file.bytes!.lengthInBytes > maxBytes) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(AppLocalizations.of(context).chatInputFileTooLarge),
-            backgroundColor: Theme.of(context).colorScheme.error,
+    if (_pickingAttachment) return;
+    _pickingAttachment = true;
+    final owner = ref.read(chatProvider).currentSessionId;
+    ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? progress;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['txt', 'md', 'json', 'csv', 'log', if (!kIsWeb) 'pdf'],
+        allowMultiple: false,
+        withData: kIsWeb,
+      );
+      if (!mounted || result == null || result.files.isEmpty) return;
+      final file = result.files.first;
+      final format = file.extension?.toLowerCase();
+      final String content;
+      if (format == 'pdf') {
+        if (_selectedFiles.any((item) => item.mimeType == 'application/pdf')) {
+          _attachmentStatus('Attach one PDF per message. Send the first before adding another.');
+          return;
+        }
+        final path = file.path;
+        if (path == null) {
+          _attachmentStatus('Cannot open this PDF from the file picker.');
+          return;
+        }
+        progress = ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            duration: Duration(minutes: 3),
+            content: Text('Reading PDF on this device…'),
           ),
         );
+        content = await ref.read(documentIngestionServiceProvider)
+            .readChatPdf(File(path));
+      } else {
+        if (file.size > AppConstants.maxTextFileAttachmentBytes) {
+          _attachmentStatus(AppLocalizations.of(context).chatInputFileTooLarge);
+          return;
+        }
+        final bytes = kIsWeb ? file.bytes : (file.path == null
+            ? null : await File(file.path!).readAsBytes());
+        if (!mounted) return;
+        if (bytes == null || bytes.length > AppConstants.maxTextFileAttachmentBytes) {
+          _attachmentStatus(AppLocalizations.of(context).chatInputFileTooLarge);
+          return;
+        }
+        content = utf8.decode(bytes, allowMalformed: true);
       }
-      return;
-    }
-
-    final content = String.fromCharCodes(file.bytes!);
-    setState(() {
-      _selectedFiles.add(
-        TextFileAttachment(
+      if (!mounted || ref.read(chatProvider).currentSessionId != owner) return;
+      if (content.trim().isEmpty) {
+        _attachmentStatus('The selected file contained no readable text.');
+        return;
+      }
+      setState(() {
+        _selectedFiles.add(TextFileAttachment(
           name: file.name,
           content: content,
-          sizeBytes: file.bytes!.lengthInBytes,
-          mimeType:
-              file.extension != null ? 'text/${file.extension}' : 'text/plain',
-        ),
-      );
-    });
+          sizeBytes: file.size,
+          mimeType: format == 'pdf' ? 'application/pdf' : 'text/plain',
+        ));
+      });
+      if (format == 'pdf') {
+        // Tell the person what the model receives before they choose to send.
+        progress?.close();
+        progress = null;
+        _attachmentStatus(
+          'PDF text attached. Sending shares the extracted text, not the PDF file.',
+        );
+      }
+    } on DocumentParseError catch (error) {
+      progress?.close();
+      progress = null;
+      _attachmentStatus(error.message);
+    } catch (_) {
+      progress?.close();
+      progress = null;
+      _attachmentStatus('Could not open the selected file.');
+    } finally {
+      progress?.close();
+      _pickingAttachment = false;
+    }
   }
 
+  ChatWritingStyle _writingStyle = ChatWritingStyle.normal;
+
   void _send() async {
-    final text = _controller.text;
+    if (_pickingAttachment) {
+      _attachmentStatus('Wait until the selected attachment finishes loading.');
+      return;
+    }
+    final photoError = ChatAttachmentLimits.photoSizesError(
+      _selectedImages.map((image) => image.length),
+    );
+    if (photoError != null) {
+      _attachmentStatus(photoError);
+      return;
+    }
+    if (_selectedImages.isNotEmpty && ref.read(editingMessageProvider) != null) {
+      _attachmentStatus('Exit message editing to send the selected photos.');
+      return;
+    }
+    final input = _controller.text;
+    final text = input.trim().isNotEmpty ? _writingStyle.apply(input) : input;
     if (text.trim().isEmpty &&
         _selectedImages.isEmpty &&
         _selectedFiles.isEmpty) {
-      return;
-    }
-
-    if (text.length > AppConstants.maxInputLength) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              AppLocalizations.of(
-                context,
-              ).chatInputMessageTooLong(AppConstants.maxInputLength),
-            ),
-            backgroundColor: Theme.of(context).colorScheme.error,
-          ),
-        );
-      }
       return;
     }
 
@@ -418,6 +502,7 @@ class _ChatInputState extends ConsumerState<ChatInput> {
       _selectedFiles.clear();
       _preEnhanceText = null;
       _enhanceState = PromptEnhanceState.idle;
+      _writingStyle = ChatWritingStyle.normal;
     });
   }
 
@@ -429,6 +514,11 @@ class _ChatInputState extends ConsumerState<ChatInput> {
     if (remote == null) return false;
     final config =
         await ref.read(remoteProviderRegistryProvider).find(remote.providerId);
+    if (config != null &&
+        NvidiaNimCatalog.isHosted(Uri.tryParse(config.baseUrl))) {
+      return remote.modelId == NvidiaNimCatalog.auto ||
+          NvidiaNimCatalog.visionModels.contains(remote.modelId);
+    }
     return config?.supportsVision == true && config?.modelId == remote.modelId;
   }
 
@@ -604,6 +694,130 @@ class _ChatInputState extends ConsumerState<ChatInput> {
     }
   }
 
+  Future<void> _pickWritingStyle() async {
+    final style = await showGlassSheet<ChatWritingStyle>(
+      context: context,
+      builder: (sheetContext) => SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final choice in ChatWritingStyle.values)
+              ListTile(
+                title: Text(choice.label),
+                trailing:
+                    _writingStyle == choice ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(sheetContext, choice),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || style == null) return;
+    setState(() => _writingStyle = style);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Next message style: ${style.label}')),
+    );
+  }
+
+  void _preparePhotoSearch() {
+    final current = _controller.text.trim();
+    final text = 'Show me photos of $current';
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    if (!ref.read(chatProvider).useWebSearch) {
+      ref.read(chatProvider.notifier).toggleWebSearch();
+    }
+    _focusNode.requestFocus();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Send a photo query. Searches Wikimedia Commons.'),
+      ),
+    );
+  }
+
+  Future<void> _openImageStudioForChat() async {
+    final chat = ref.read(chatProvider);
+    final result = await context.push<ChatImageStudioResult>(
+      '/image-studio',
+      extra: ChatImageStudioRequest(_controller.text.trim()),
+    );
+    if (!mounted || result == null) return;
+    try {
+      final file = File(result.filePath);
+      if (await file.length() > 4 * 1024 * 1024) {
+        throw StateError('Image is too large to save into chat (4 MB max).');
+      }
+      final encoded = base64Encode(await file.readAsBytes());
+      if (!mounted) return;
+      final saved = await ref.read(chatProvider.notifier).saveLocalImageToChat(
+            prompt: result.prompt,
+            imageBase64: encoded,
+            expectedSessionId: chat.currentSessionId,
+            expectedMessages: chat.messages,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            saved
+                ? 'Image added to chat.'
+                : 'Chat changed. Your image is still saved in Image Studio.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not add the image: $error')),
+      );
+    }
+  }
+
+  Future<void> _showGoogleSearch() async {
+    final query = await showGlassDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        var typed = _controller.text.trim();
+        return GlassDialog(
+          title: 'Google Search in browser',
+          content: TextFormField(
+            initialValue: typed,
+            maxLength: 160,
+            decoration: const InputDecoration(labelText: 'Search query'),
+            textInputAction: TextInputAction.search,
+            onChanged: (value) => typed = value,
+            onFieldSubmitted: (value) => Navigator.pop(dialogContext, value),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, typed),
+              child: const Text('Open Google'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || query == null || query.trim().isEmpty) return;
+    if (query.length > 160) {
+      _attachmentStatus('Enter a Google search query of at most 160 characters.');
+      return;
+    }
+    try {
+      await ref.read(externalNavigationServiceProvider).openHttpUrl(
+        ChatAttachmentLimits.googleSearch(query),
+        trigger: 'manual_google_search',
+      );
+    } catch (error) {
+      _attachmentStatus(error.toString());
+    }
+  }
+
   Future<void> _showPlusSheet({
     required bool supportsImageInput,
     required bool isGenerating,
@@ -632,6 +846,12 @@ class _ChatInputState extends ConsumerState<ChatInput> {
             await _pickImage();
           case PlusAction.file:
             await _pickFile();
+          case PlusAction.findPhotos:
+            _preparePhotoSearch();
+          case PlusAction.generateImage:
+            await _openImageStudioForChat();
+          case PlusAction.writingStyle:
+            await _pickWritingStyle();
           case PlusAction.template:
             _showTemplates();
           case PlusAction.enhance:
@@ -640,6 +860,8 @@ class _ChatInputState extends ConsumerState<ChatInput> {
             await _toggleWebSearch();
           case PlusAction.chooseWebSearch:
             await _chooseWebSearch();
+          case PlusAction.googleSearch:
+            await _showGoogleSearch();
           case PlusAction.tools:
             ref.read(chatProvider.notifier).toggleTools();
           case PlusAction.connectMcp:
@@ -1070,14 +1292,6 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                                       height: 1.5,
                                       fontSize: 16,
                                     ),
-                                    maxLength: AppConstants.maxInputLength,
-                                    buildCounter: (
-                                      context, {
-                                      required currentLength,
-                                      required isFocused,
-                                      required maxLength,
-                                    }) =>
-                                        null,
                                     decoration: InputDecoration(
                                       hintText: _isEnhancing
                                           ? AppLocalizations.of(
@@ -1245,8 +1459,6 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                         valueListenable: _controller,
                         builder: (context, value, child) {
                           final charCount = value.text.length;
-                          final maxLength = AppConstants.maxInputLength;
-                          final remaining = maxLength - charCount;
                           if (charCount == 0) {
                             return const SizedBox.shrink();
                           }
@@ -1254,13 +1466,10 @@ class _ChatInputState extends ConsumerState<ChatInput> {
                             padding: const EdgeInsets.only(right: 8),
                             child: ExcludeSemantics(
                               child: Text(
-                                '$charCount/$maxLength',
+                                '$charCount',
                                 style: theme.textTheme.labelSmall?.copyWith(
-                                  color: remaining <= 200
-                                      ? colorScheme.error
-                                      : colorScheme.onSurfaceVariant.withValues(
-                                          alpha: 0.5,
-                                        ),
+                                  color: colorScheme.onSurfaceVariant
+                                      .withValues(alpha: 0.5),
                                   fontFeatures: const [
                                     FontFeature.tabularFigures(),
                                   ],

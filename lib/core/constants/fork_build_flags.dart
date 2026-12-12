@@ -1,5 +1,6 @@
-/// Dedicated Ollama is disabled in this fork's Android builds by default.
-const ollamaIntegrationEnabled = bool.fromEnvironment(
-  'BLORPLE_ENABLE_OLLAMA',
-  defaultValue: false,
-);
+/// Legacy UI compatibility: the dedicated Ollama runtime was removed.
+const ollamaIntegrationEnabled = false;
+
+/// Compact engineering preview uses NVIDIA NIM for chat only. Media runtimes
+/// and saved local model metadata are independent of this selection policy.
+const nvidiaNimOnly = bool.fromEnvironment('BLORPLE_NIM_ONLY');

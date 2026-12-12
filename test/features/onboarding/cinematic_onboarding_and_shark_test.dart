@@ -257,7 +257,7 @@ void main() {
   });
 
   group('4-Option Liquid Glass Model Setup Sheet', () {
-    testWidgets('renders all 5 setup paths and saves Local Ollama URL',
+    testWidgets('renders all 5 setup paths and shows the NIM key form',
         (tester) async {
       final storage = _MemoryStorage();
       const profile = DeviceHardwareProfile(
@@ -299,7 +299,8 @@ void main() {
 
       expect(find.text('Set up a model'), findsOneWidget);
       expect(find.text('Download On-Device Model'), findsOneWidget);
-      expect(find.text('Connect Local Ollama'), findsOneWidget);
+      expect(find.text('NVIDIA NIM'), findsOneWidget);
+      expect(find.text('Connect Local Ollama'), findsNothing);
       expect(find.text('OpenAI-Compatible Server'), findsOneWidget);
       expect(find.text('Use cloud providers'), findsOneWidget);
       expect(find.text('Import Local .gguf File'), findsOneWidget);
@@ -319,20 +320,13 @@ void main() {
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
 
-      // Configure Local Ollama host
-      await tester.tap(find.text('Connect Local Ollama'));
+      // The key form must not save or connect without a key.
+      await tester.tap(find.text('NVIDIA NIM'));
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byType(TextField),
-        'http://192.168.1.42:11434',
-      );
-      await tester.tap(find.text('Save & Connect'));
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.tap(find.text('Test & save key'));
       await tester.pumpAndSettle();
-
-      expect(
-        storage.values[AppConstants.ollamaBaseUrlKey],
-        'http://192.168.1.42:11434',
-      );
+      expect(find.text('Enter your NVIDIA API key.'), findsOneWidget);
     });
   });
 }

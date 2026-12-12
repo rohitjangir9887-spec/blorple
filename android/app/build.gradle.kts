@@ -52,6 +52,14 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
+    // Store compressed copies in this review APK. Android extracts the
+    // unchanged libraries at install time; artwork is never re-encoded.
+    if (nimPreview) {
+        packaging {
+            jniLibs.useLegacyPackaging = true
+        }
+    }
+
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_1_8
@@ -64,7 +72,7 @@ android {
 
     defaultConfig {
         applicationId = "app.blorple.android"
-        if (nimPreview) applicationIdSuffix = ".nimpreview2"
+        if (nimPreview) applicationIdSuffix = ".nimvoicepreview"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         // Keep versionCode above the 4xxx builds some local APKs were made
