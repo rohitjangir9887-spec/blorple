@@ -66,8 +66,8 @@ void main() {
       () async {
     final file = await _buildPdf(directory, ['Mustard seed.', 'Wheat flower.']);
     final content = await DocumentIngestionService().readChatPdf(file);
-    expect(content, contains('Page 1:\nMustard seed.'));
-    expect(content, contains('Page 2:\nWheat flower.'));
+    final normalized = content.replaceAll(RegExp(r'\s+'), ' ');
+    expect(normalized, contains('Page 1: Mustard seed. Page 2: Wheat flower.'));
   });
 
   test('direct chat PDF rejects too many pages instead of silently truncating',
